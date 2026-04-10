@@ -1,0 +1,103 @@
+# Rule inputs, after collection. No network locations or credentials.
+# This is a policy example, not a change to either upstream repository.
+[candidates]
+"Xero-Team/zpdf" = "4cb42dd8c15eb80462eb58d851ace004cc4a6f98"
+
+[[project]]
+name = "Zero-kernel/Nilix"
+[[project.check]]
+source = "ci.yml"
+area = "release"
+kind = "candidate"
+event = "push"
+branch = "main"
+[[project.check]]
+source = "fuzz.yml"
+area = "release"
+kind = "daily"
+branch = "main"
+goal = 14
+due_hour_utc = 12
+[[project.check]]
+source = "extended.yml"
+area = "release"
+kind = "weekly"
+branch = "main"
+goal = 4
+due_hour_utc = 18
+# The three receipts below are submitted by maintainers for the candidate.
+[[project.check]]
+source = "scope-reviewed"
+area = "release"
+kind = "candidate"
+event = "receipt"
+[[project.check]]
+source = "two-verdicts"
+area = "release"
+kind = "candidate"
+event = "receipt"
+[[project.check]]
+source = "signed-assets-and-notes"
+area = "release"
+kind = "candidate"
+event = "receipt"
+
+[[project]]
+name = "Xero-Team/zpdf"
+[[project.check]]
+source = "ci.yml"
+area = "release"
+kind = "candidate"
+event = "push"
+branch = "main"
+[[project.check]]
+source = "save-acl.yml"
+area = "release"
+kind = "candidate"
+event = "push"
+branch = "main"
+
+# All demo-* projects are fictional. Their service observations are simulated.
+[[project]]
+name = "demo-bot"
+[[project.check]]
+source = "http.health"
+area = "runtime"
+kind = "fresh"
+max_age_minutes = 10
+[[project.check]]
+source = "queue.public"
+area = "context"
+kind = "fresh"
+max_age_minutes = 5
+
+[[project]]
+name = "demo-forge"
+[[project.check]]
+source = "http.version"
+area = "runtime"
+kind = "fresh"
+max_age_minutes = 10
+[[project.check]]
+source = "backup"
+area = "recovery"
+kind = "fresh"
+max_age_minutes = 1560
+[[project.check]]
+source = "restore"
+area = "recovery"
+kind = "fresh"
+max_age_minutes = 43200
+
+[[project]]
+name = "demo-api"
+[[project.check]]
+source = "http.home"
+area = "runtime"
+kind = "fresh"
+max_age_minutes = 10
+[[project.check]]
+source = "canary"
+area = "runtime"
+kind = "fresh"
+max_age_minutes = 10

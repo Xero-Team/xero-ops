@@ -1,0 +1,157 @@
+{
+  "as_of": "2026-12-26T14:05:00Z",
+  "records": [
+    {
+      "project": "Zero-kernel/Nilix",
+      "source": "fuzz.yml",
+      "event": "schedule",
+      "branch": "main",
+      "at": "2026-12-26T08:16:03Z",
+      "sha": "9b1ab0cef9b068034578f2e114cb3bf49e014f04",
+      "run": 51920530471,
+      "attempt": 1,
+      "outcome": "pass",
+      "note": "Fuzzing result: success"
+    },
+    {
+      "project": "Zero-kernel/Nilix",
+      "source": "fuzz.yml",
+      "event": "schedule",
+      "branch": "main",
+      "at": "2026-12-25T08:40:29Z",
+      "sha": "28d4a0b926002dede6403cb68275f639a1b6728e",
+      "run": 51756900246,
+      "attempt": 1,
+      "outcome": "pass",
+      "note": "Fuzzing result: success"
+    },
+    {
+      "project": "Zero-kernel/Nilix",
+      "source": "fuzz.yml",
+      "event": "schedule",
+      "branch": "main",
+      "at": "2026-12-24T08:24:03Z",
+      "sha": "4425d01e10ff95fa3709c653046309173dae3825",
+      "run": 51544968622,
+      "attempt": 1,
+      "outcome": "pass",
+      "note": "Fuzzing result: success"
+    },
+    {
+      "project": "Zero-kernel/Nilix",
+      "source": "fuzz.yml",
+      "event": "schedule",
+      "branch": "main",
+      "at": "2026-12-23T08:25:18Z",
+      "sha": "eae19988e605b1483ff29238b465a582790de806",
+      "run": 51286200145,
+      "attempt": 1,
+      "outcome": "pass",
+      "note": "Fuzzing result: success"
+    },
+    {
+      "project": "Zero-kernel/Nilix",
+      "source": "fuzz.yml",
+      "event": "schedule",
+      "branch": "main",
+      "at": "2026-12-22T08:33:20Z",
+      "sha": "1c2611acfc0f2a01d1de27eb5bff802bdc6af1c2",
+      "run": 51011796332,
+      "attempt": 1,
+      "outcome": "fail",
+      "note": "Fuzzing result: failure"
+    },
+    {
+      "project": "Zero-kernel/Nilix",
+      "source": "extended.yml",
+      "event": "schedule",
+      "branch": "main",
+      "at": "2026-12-20T09:06:57Z",
+      "sha": "49af5144c5b1443bf2fbee190b9f9856f0827244",
+      "run": 50605550945,
+      "attempt": 1,
+      "outcome": "fail",
+      "note": "Extended result failed. stress-block and stress-cpu-16 failed on both runners"
+    },
+    {
+      "project": "Xero-Team/zpdf",
+      "source": "ci.yml",
+      "event": "push",
+      "branch": "main",
+      "at": "2026-12-23T10:14:01Z",
+      "sha": "4cb42dd8c15eb80462eb58d851ace004cc4a6f98",
+      "run": 51306765383,
+      "attempt": 1,
+      "outcome": "pass",
+      "note": "CI succeeded"
+    },
+    {
+      "project": "Xero-Team/zpdf",
+      "source": "save-acl.yml",
+      "event": "push",
+      "branch": "main",
+      "at": "2026-12-23T10:14:01Z",
+      "sha": "4cb42dd8c15eb80462eb58d851ace004cc4a6f98",
+      "run": 51306765370,
+      "attempt": 1,
+      "outcome": "fail",
+      "note": "workflow failure. macos-15 cancelled, root cause not established"
+    },
+    {
+      "project": "demo-bot",
+      "source": "http.health",
+      "at": "2026-12-26T14:02:00Z",
+      "outcome": "pass",
+      "note": "HTTP 200, status=ok",
+      "synthetic": true
+    },
+    {
+      "project": "demo-bot",
+      "source": "queue.public",
+      "at": "2026-12-26T14:03:00Z",
+      "outcome": "unknown",
+      "note": "No matching repository in public response",
+      "synthetic": true
+    },
+    {
+      "project": "demo-forge",
+      "source": "http.version",
+      "at": "2026-12-26T14:02:30Z",
+      "outcome": "pass",
+      "note": "Expected version field present",
+      "synthetic": true
+    },
+    {
+      "project": "demo-forge",
+      "source": "backup",
+      "at": "2026-12-26T07:00:00Z",
+      "outcome": "pass",
+      "note": "Backup job completed",
+      "synthetic": true
+    },
+    {
+      "project": "demo-forge",
+      "source": "restore",
+      "at": "2026-11-10T05:30:00Z",
+      "outcome": "pass",
+      "note": "Previous isolated restore passed",
+      "synthetic": true
+    },
+    {
+      "project": "demo-api",
+      "source": "http.home",
+      "at": "2026-12-26T14:04:00Z",
+      "outcome": "pass",
+      "note": "Homepage HTTP 200",
+      "synthetic": true
+    },
+    {
+      "project": "demo-api",
+      "source": "canary",
+      "at": "2026-12-26T14:04:00Z",
+      "outcome": "fail",
+      "note": "End-to-end test failed, HTTP 500",
+      "synthetic": true
+    }
+  ]
+}

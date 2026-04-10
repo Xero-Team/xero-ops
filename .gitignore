@@ -1,0 +1,13 @@
+target/
+.env
+.env.*
+*.local.toml
+local/
+observations.local.json
+data/
+*.sqlite*
+.DS_Store
+
+*.local.json
+secrets/
+.xero-ops/
