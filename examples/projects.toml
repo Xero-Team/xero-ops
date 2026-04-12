@@ -1,0 +1,78 @@
+# A named release candidate must be a full commit. Without it, the release stays unverified.
+[candidates]
+# "Zero-kernel/Nilix" = "<40-digit SHA>"
+
+[[project]]
+name = "Zero-kernel/Nilix"
+profile = "kernel-release"
+
+[[project.check]]
+source = "main-ci"
+workflow = "ci.yml"
+area = "context"
+kind = "head"
+branch = "main"
+event = "push"
+jobs = ["CI result"]
+
+[[project.check]]
+source = "ci.yml"
+area = "release"
+kind = "candidate"
+event = "push"
+branch = "main"
+jobs = ["CI result"]
+
+[[project.check]]
+source = "fuzz.yml"
+area = "release"
+kind = "daily"
+branch = "main"
+goal = 14
+due_hour_utc = 12
+jobs = ["Fuzzing result"]
+
+[[project.check]]
+source = "extended.yml"
+area = "release"
+kind = "weekly"
+branch = "main"
+goal = 4
+due_hour_utc = 18
+jobs = ["Extended result", "Extended / ubuntu-22.04 / stress-cpu-16", "Extended / ubuntu-24.04 / stress-cpu-16"]
+
+[[project.check]]
+source = "scope-reviewed"
+area = "release"
+kind = "candidate"
+event = "receipt"
+
+[[project.check]]
+source = "two-verdicts"
+area = "release"
+kind = "candidate"
+event = "receipt"
+
+[[project.check]]
+source = "signed-assets-and-notes"
+area = "release"
+kind = "candidate"
+event = "receipt"
+
+[[project]]
+name = "Xero-Team/zpdf"
+
+[[project.check]]
+source = "ci.yml"
+area = "release"
+kind = "head"
+event = "push"
+branch = "main"
+jobs = ["clippy","rustfmt","test (windows-latest)","test (ubuntu-latest)"]
+
+[[project.check]]
+source = "save-acl.yml"
+area = "release"
+kind = "head"
+event = "push"
+branch = "main"

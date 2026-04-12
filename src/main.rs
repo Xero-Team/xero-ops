@@ -1,32 +1,40 @@
-//! Offline policy replay. Input is a frozen, pre-normalized fixture, never a live service.
+//! All modes use the same clock-aware evaluator.
+use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Datelike, Duration, Timelike, Utc};
-use serde::Deserialize;
+use clap::{Parser, Subcommand};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+mod collect;
+mod report;
 use std::{
     collections::{BTreeMap, HashSet},
-    env,
-    error::Error,
     fs,
 };
 
 type Time = DateTime<Utc>;
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Policy {
     #[serde(default)]
     candidates: BTreeMap<String, String>,
     project: Vec<Project>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Project {
     name: String,
+    #[serde(default)]
+    profile: Option<String>,
     check: Vec<Check>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Check {
     source: String,
+    workflow: Option<String>,
+    #[serde(default)]
+    jobs: Vec<String>,
     area: String,
     kind: Kind,
     #[serde(default)]
@@ -37,15 +45,16 @@ struct Check {
     due_hour_utc: Option<u32>,
     max_age_minutes: Option<i64>,
 }
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
     Candidate,
+    Head,
     Daily,
     Weekly,
     Fresh,
 }
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 enum Outcome {
     Pass,
@@ -65,13 +74,17 @@ impl Outcome {
         }
     }
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
+    #[serde(default)]
+    heads: BTreeMap<String, String>,
+    #[serde(default)]
+    errors: BTreeMap<String, String>,
     as_of: Time,
     records: Vec<Record>,
 }
-#[derive(Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Record {
     project: String,
@@ -94,7 +107,7 @@ type Decision = (Outcome, String);
 fn valid_sha(v: &str) -> bool {
     v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit())
 }
-fn validate(p: &Policy, s: &Snapshot) -> Result<(), String> {
+fn validate(p: &Policy, s: &Snapshot) -> std::result::Result<(), String> {
     let mut names = HashSet::new();
     if p.project.is_empty() {
         return Err("no projects".into());
@@ -112,6 +125,7 @@ fn validate(p: &Policy, s: &Snapshot) -> Result<(), String> {
         let mut keys = HashSet::new();
         for c in &project.check {
             let good = match c.kind {
+                Kind::Head => c.event == "push" && !c.branch.is_empty(),
                 Kind::Candidate => {
                     (c.event == "receipt" && c.branch.is_empty())
                         || (matches!(c.event.as_str(), "push" | "workflow_dispatch")
@@ -160,12 +174,6 @@ fn validate(p: &Policy, s: &Snapshot) -> Result<(), String> {
 }
 fn detail(r: &Record) -> String {
     let mut text = format!("{} · {}", r.at.format("%Y-%m-%d %H:%M UTC"), r.note);
-    if let Some(run) = r.run {
-        text += &format!(
-            " · [run {run}](https://github.com/{}/actions/runs/{run})",
-            r.project
-        );
-    }
     if r.synthetic {
         text.insert_str(0, "SIMULATED · ");
     }
@@ -174,15 +182,37 @@ fn detail(r: &Record) -> String {
 fn latest<'a>(rows: impl Iterator<Item = &'a Record>) -> Option<&'a Record> {
     rows.max_by_key(|r| (r.at, r.run, r.attempt))
 }
+fn due_date(c: &Check, now: Time) -> chrono::NaiveDate {
+    let mut due = now.date_naive();
+    if now.hour() < c.due_hour_utc.unwrap_or(0) {
+        due -= Duration::days(1)
+    }
+    if c.kind == Kind::Weekly {
+        due -= Duration::days(due.weekday().num_days_from_sunday().into())
+    }
+    due
+}
 fn evaluate(c: &Check, project: &str, p: &Policy, s: &Snapshot) -> Decision {
     let rows = s
         .records
         .iter()
         .filter(|r| r.project == project && r.source == c.source);
     let missing = || (Outcome::Unknown, "No matching evidence".to_string());
+    if let Some(reason) = s
+        .errors
+        .get(&format!("{project}:{}", c.source))
+        .or_else(|| s.errors.get(project))
+    {
+        return (Outcome::Unknown, reason.clone());
+    }
     match c.kind {
-        Kind::Candidate => {
-            let Some(sha) = p.candidates.get(project) else {
+        Kind::Candidate | Kind::Head => {
+            let targets = if c.kind == Kind::Head {
+                &s.heads
+            } else {
+                &p.candidates
+            };
+            let Some(sha) = targets.get(project) else {
                 return (Outcome::Unknown, "No release candidate selected".into());
             };
             let row = latest(rows.filter(|r| {
@@ -209,13 +239,7 @@ fn evaluate(c: &Check, project: &str, p: &Policy, s: &Snapshot) -> Decision {
             let step = if weekly { 7 } else { 1 };
             let goal = c.goal.unwrap();
             // Sunday and daily are UTC calendar buckets. Ignore the not-yet-due bucket.
-            let mut due = s.as_of.date_naive();
-            if s.as_of.hour() < c.due_hour_utc.unwrap() {
-                due -= Duration::days(1);
-            }
-            if weekly {
-                due -= Duration::days(due.weekday().num_days_from_sunday().into());
-            }
+            let due = due_date(c, s.as_of);
             let schedule = rows.filter(|r| r.event == "schedule" && r.branch == c.branch);
             for n in 0..goal {
                 let date = due - Duration::days(n * step);
@@ -239,55 +263,78 @@ fn summary(rows: &[(&str, Decision)]) -> &'static str {
         "PASS"
     }
 }
-fn report(p: &Policy, s: &Snapshot) -> String {
-    let mut out = format!(
-        "# Xero Ops · offline replay\n\nFrozen at {} · demo-* records are simulated.\n",
-        s.as_of
-    );
-    for project in &p.project {
-        out += &format!("\n## {}\n", project.name);
-        if let Some(sha) = p.candidates.get(&project.name) {
-            out += &format!("\nExample candidate {sha}\n");
-        }
-        for area in ["release", "runtime", "recovery", "context"] {
-            let rows: Vec<_> = project
-                .check
-                .iter()
-                .filter(|c| c.area == area)
-                .map(|c| (c.source.as_str(), evaluate(c, &project.name, p, s)))
-                .collect();
-            if rows.is_empty() {
-                continue;
-            }
-            let verdict = if area == "context" {
-                "INFORMATION ONLY"
-            } else {
-                summary(&rows)
-            };
-            out += &format!("\n### {area} · {verdict}\n\n");
-            for (key, (result, why)) in rows {
-                out += &format!("- **{}** · {key} · {why}\n", result.word());
-            }
-        }
-    }
-    out
+
+#[derive(Parser)]
+#[command(version, about = "Read-only release and service checks")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
 }
-fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<_> = env::args().skip(1).collect();
-    let (rules, facts) = match args.as_slice() {
-        [] => (
-            include_str!("../examples/policy.toml").to_string(),
-            include_str!("../examples/observations.json").to_string(),
-        ),
-        [a, b] => (fs::read_to_string(a)?, fs::read_to_string(b)?),
-        _ => return Err("usage: xero-ops [policy.toml observations.json]".into()),
-    };
-    let p: Policy = toml::from_str(&rules)?;
-    let s: Snapshot = serde_json::from_str(&facts)?;
-    validate(&p, &s)?;
-    print!("{}", report(&p, &s));
-    Ok(())
+#[derive(Subcommand)]
+enum Command {
+    /// Replay a fixed example without network access
+    Demo {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Collect live evidence. 0 pass, 1 blocked, 2 unverified/error
+    Check {
+        #[arg(short, long, default_value = "examples/projects.toml")]
+        config: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
+fn policy(path: &PathBuf) -> Result<Policy> {
+    let p: Policy = toml::from_str(&fs::read_to_string(path).context("read project rules")?)?;
+    let empty = Snapshot::empty();
+    validate(&p, &empty).map_err(anyhow::Error::msg)?;
+    Ok(p)
+}
+impl Snapshot {
+    fn empty() -> Self {
+        Self {
+            as_of: Utc::now(),
+            heads: BTreeMap::new(),
+            errors: BTreeMap::new(),
+            records: Vec::new(),
+        }
+    }
+}
+
+fn demo() -> Result<(Policy, Snapshot)> {
+    Ok((
+        toml::from_str(include_str!("../examples/policy.toml"))?,
+        serde_json::from_str(include_str!("../examples/observations.json"))?,
+    ))
+}
+
+#[tokio::main]
+async fn main() -> Result<std::process::ExitCode> {
+    let (p, s, json, replay) = match Cli::parse().command {
+        Command::Demo { json } => {
+            let (p, s) = demo()?;
+            (p, s, json, true)
+        }
+        Command::Check { config, json } => {
+            let p = policy(&config)?;
+            let s = collect::Collector::new()?.fetch(&p).await;
+            (p, s, json, false)
+        }
+    };
+    validate(&p, &s).map_err(anyhow::Error::msg)?;
+    let view = report::Report::new(&p, &s, replay);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&view)?)
+    } else {
+        print!("{}", view.markdown())
+    }
+    Ok(std::process::ExitCode::from(if replay {
+        0
+    } else {
+        view.exit_code()
+    }))
+}
 #[cfg(test)]
 mod tests;
