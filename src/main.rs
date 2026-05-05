@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 mod collect;
 mod report;
+mod services;
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -33,6 +34,8 @@ struct Project {
 struct Check {
     source: String,
     workflow: Option<String>,
+    endpoint_env: Option<String>,
+    queue_for: Option<String>,
     #[serde(default)]
     jobs: Vec<String>,
     area: String,
@@ -139,6 +142,20 @@ fn validate(p: &Policy, s: &Snapshot) -> std::result::Result<(), String> {
                 Kind::Fresh => matches!(c.max_age_minutes, Some(1..=5256000)),
             };
             if !good
+                || !collect::segment(&c.source)
+                || c.jobs.iter().any(|name| name.trim().is_empty())
+                || (c.event == "receipt" && c.kind != Kind::Candidate)
+                || (c.kind != Kind::Fresh && (c.endpoint_env.is_some() || c.queue_for.is_some()))
+                || (c.kind == Kind::Fresh
+                    && c.queue_for.is_some()
+                    && (c.endpoint_env.is_none()
+                        || !collect::repo_name(c.queue_for.as_deref().unwrap())))
+                || c.endpoint_env.as_ref().is_some_and(|name| {
+                    !name.starts_with("XERO_URL_")
+                        || !name
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                })
                 || !matches!(
                     c.area.as_str(),
                     "release" | "runtime" | "recovery" | "context"
@@ -201,7 +218,13 @@ fn evaluate(c: &Check, project: &str, p: &Policy, s: &Snapshot) -> Decision {
     if let Some(reason) = s
         .errors
         .get(&format!("{project}:{}", c.source))
-        .or_else(|| s.errors.get(project))
+        .or_else(|| {
+            if c.kind == Kind::Fresh || c.event == "receipt" {
+                None
+            } else {
+                s.errors.get(project)
+            }
+        })
     {
         return (Outcome::Unknown, reason.clone());
     }
@@ -282,6 +305,8 @@ enum Command {
         #[arg(short, long, default_value = "examples/projects.toml")]
         config: PathBuf,
         #[arg(long)]
+        receipts: Option<PathBuf>,
+        #[arg(long)]
         json: bool,
     },
 }
@@ -311,15 +336,30 @@ fn demo() -> Result<(Policy, Snapshot)> {
 }
 
 #[tokio::main]
-async fn main() -> Result<std::process::ExitCode> {
+async fn main() -> std::process::ExitCode {
+    match run().await {
+        Ok(exit) => exit,
+        Err(e) => {
+            eprintln!("xero-ops · {e:#}");
+            std::process::ExitCode::from(2)
+        }
+    }
+}
+async fn run() -> Result<std::process::ExitCode> {
     let (p, s, json, replay) = match Cli::parse().command {
         Command::Demo { json } => {
             let (p, s) = demo()?;
             (p, s, json, true)
         }
-        Command::Check { config, json } => {
+        Command::Check {
+            config,
+            receipts,
+            json,
+        } => {
             let p = policy(&config)?;
-            let s = collect::Collector::new()?.fetch(&p).await;
+            let mut collector = collect::Collector::new()?;
+            let mut s = collector.fetch(&p).await;
+            services::update(&collector, &p, &mut s, receipts.as_deref()).await?;
             (p, s, json, false)
         }
     };

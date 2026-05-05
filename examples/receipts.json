@@ -1,0 +1,9 @@
+[
+  {
+    "project": "demo-forge",
+    "source": "restore",
+    "at": "2025-01-01T10:00:00Z",
+    "outcome": "pass",
+    "note": "Simulated isolated restore. Copy from Jan 1, sample file readable in 74s."
+  }
+]

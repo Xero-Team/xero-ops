@@ -1,0 +1,23 @@
+[[project]]
+name = "demo-bot"
+[[project.check]]
+source = "http.health"
+area = "runtime"
+kind = "fresh"
+endpoint_env = "XERO_URL_HEALTH"
+max_age_minutes = 10
+[[project.check]]
+source = "queue.public"
+area = "context"
+kind = "fresh"
+endpoint_env = "XERO_URL_QUEUE"
+queue_for = "sample/example"
+max_age_minutes = 10
+
+[[project]]
+name = "demo-forge"
+[[project.check]]
+source = "restore"
+area = "recovery"
+kind = "fresh"
+max_age_minutes = 43200
