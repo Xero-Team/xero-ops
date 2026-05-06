@@ -1,26 +1,26 @@
 use super::*;
 use std::fmt::Write;
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Report {
     pub as_of: Time,
     pub demo: bool,
     pub projects: Vec<ProjectView>,
 }
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct ProjectView {
     pub name: String,
     pub head: Option<String>,
     pub candidate: Option<String>,
     pub groups: Vec<Group>,
 }
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Group {
     pub area: String,
     pub status: String,
     pub checks: Vec<Item>,
 }
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Item {
     pub source: String,
     pub state: Outcome,

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 mod collect;
 mod report;
 mod services;
+mod web;
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -295,6 +296,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Serve the authenticated read-only dashboard on loopback
+    Serve(web::Options),
     /// Replay a fixed example without network access
     Demo {
         #[arg(long)]
@@ -347,6 +350,10 @@ async fn main() -> std::process::ExitCode {
 }
 async fn run() -> Result<std::process::ExitCode> {
     let (p, s, json, replay) = match Cli::parse().command {
+        Command::Serve(opts) => {
+            web::serve(opts).await?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
         Command::Demo { json } => {
             let (p, s) = demo()?;
             (p, s, json, true)
