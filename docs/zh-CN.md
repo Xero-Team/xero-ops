@@ -1,0 +1,35 @@
+# Xero Ops 快速上手
+
+一个自托管、只读的发布验收工具。首版用同一套规则生成终端报告、JSON 和中英文网页。默认不执行工作流、不合并、不写 GitHub，也不需要安装机器人。
+
+## 三种运行方式
+
+从仓库根目录使用当前稳定版 Rust。首次编译需要获取依赖。
+
+~~~sh
+cargo build --release --locked
+./target/release/xero-ops demo
+./target/release/xero-ops check --config examples/projects.toml
+~~~
+
+第一条运行命令回放历史公开记录和模拟服务记录。第二条在线读取 Nilix 和 zpdf。退出码 0 表示所选必需项通过，1 表示有明确失败，2 表示待核或输入错误。回放演示只检验能否生成报告。
+
+启动网页时，先在本机生成专用的长随机口令。服务只监听本机回环地址，默认用户名是 ops。
+
+~~~sh
+mkdir -p secrets
+(umask 077 && set -C && openssl rand -hex 32 > secrets/password)
+./target/release/xero-ops serve --config examples/projects.toml --password-file secrets/password
+~~~
+
+浏览 [本机页面](http://127.0.0.1:9843/)，用该口令登录。远程浏览必须使用有加密保护的传输通道。可通过 SSH 转发或配置 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 访问，保留应用层认证。不要将 HTTP 登录入口直接开放到公网。
+
+## 如何解读结果
+
+- Nilix 的主分支 CI 只作参考。未在 `[candidates]` 指定完整 SHA 时，候选提交及对应的人工复核保持待核。夜测和周测只计定时运行，按 UTC 统计，默认目标为连续 14 晚和 4 周。
+- zpdf 的两项检查绑定同一个主分支提交。将两条工作流均设为必需是本项目的示例规则。
+- 点击项目卡片切换，在每行展开原始证据。网页每两分钟重新读取报告，GitHub 后台默认每 30 分钟采集一次。报告中的采集失败与工作流失败分开显示。
+- 服务是否响应、备份是否新鲜、最近一次恢复是否成功分别判断。可以借助自定义 [服务规则](../examples/self-hosted.toml) 和 [回执](../examples/receipts.json) 接入。人工记录仅能用于配置允许的项目，不能替换自动测试。
+- 单账号只读认证适合小团队内部部署。服务端缓存和导出的报告应按访问范围保管。
+
+详见 [配置参考](configuration.md) 和 [Linux 用户服务模板](../deploy/xero-ops.service)。

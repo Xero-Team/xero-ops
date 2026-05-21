@@ -1,0 +1,15 @@
+[Unit]
+Description=Xero Ops authenticated release dashboard
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/xero-ops
+ExecStart=%h/.local/share/xero-ops/xero-ops serve --config projects.toml --user ops --password-file %h/.config/xero-ops/password
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,9 @@
+*
+!Cargo.toml
+!Cargo.lock
+!src/
+!assets/
+!examples/
+**/*.local.toml
+**/*.local.json
+**/.env*
