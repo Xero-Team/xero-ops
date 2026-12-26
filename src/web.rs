@@ -1,4 +1,4 @@
-//! Authenticated, read-only views of a single background collector.
+//! A read-only collector and a separate, authenticated planning workspace.
 use super::*;
 use axum::{
     extract::State,
@@ -7,6 +7,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
+mod planning;
 mod session;
 use std::{path::Path, sync::Arc, time::Duration as Delay};
 use tokio::sync::RwLock;
@@ -22,8 +23,24 @@ pub struct Options {
     #[arg(long, default_value = "ops")]
     user: String,
     /// A single randomly generated password, at least 32 ASCII characters
+    #[arg(
+        long,
+        conflicts_with = "github_config",
+        required_unless_present = "github_config"
+    )]
+    password_file: Option<PathBuf>,
+    /// GitHub App sign-in only. This disables local password login.
+    #[arg(long, conflicts_with = "password_file")]
+    github_config: Option<PathBuf>,
+    /// Durable planning data. Defaults to data/workspace.json, or memory in demo mode.
     #[arg(long)]
-    password_file: PathBuf,
+    workspace: Option<PathBuf>,
+    /// Optional, dated same-repository GitHub closing-link evidence
+    #[arg(long)]
+    link_evidence: Option<PathBuf>,
+    /// Do not collect public GitHub issues and PRs
+    #[arg(long)]
+    no_board_sync: bool,
     /// Additional trusted browser origin. Repeat for multiple addresses.
     #[arg(long = "origin", value_name = "URL")]
     origins: Vec<String>,
@@ -38,6 +55,7 @@ pub struct Options {
 }
 #[derive(Clone, Default)]
 struct Views {
+    feed: relations::Feed,
     current: Option<report::Report>,
     previous: Option<report::Report>,
     github_at: Option<Time>,
@@ -102,7 +120,7 @@ async fn readiness(State(s): State<Shared>) -> Response {
     }
 }
 
-fn routes(s: Shared, auth: Arc<session::Auth>) -> Router {
+fn routes(s: Shared, auth: Arc<session::Auth>, plans: planning::Plans) -> Router {
     let protected = Router::new()
         .route(
             "/",
@@ -126,12 +144,21 @@ fn routes(s: Shared, auth: Arc<session::Auth>) -> Router {
                 )
             }),
         )
+        .route(
+            "/session.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../assets/session.js"),
+                )
+            }),
+        )
         .route("/api/report", get(json_view))
         .route("/api/last-good", get(last_good))
         .route("/report.md", get(markdown))
         .route("/health", get(readiness))
-        .with_state(s);
-    session::routes(protected, auth)
+        .with_state(s.clone());
+    session::routes(protected.merge(planning::routes(plans, s)), auth)
 }
 
 fn save(path: &Path, view: &report::Report) -> Result<()> {
@@ -201,29 +228,80 @@ async fn poll(opts: Options, p: Policy, mut collector: collect::Collector, views
     }
 }
 
-pub async fn serve(opts: Options) -> Result<()> {
+fn private_file(path: &Path) -> Result<String> {
+    let meta = fs::symlink_metadata(path)?;
+    ensure!(
+        meta.is_file() && meta.len() <= 1024,
+        "expected a small regular secret file"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         ensure!(
-            fs::metadata(&opts.password_file)?.permissions().mode() & 0o077 == 0,
-            "password file must be owner-only"
+            meta.permissions().mode() & 0o077 == 0,
+            "secret file must be owner-only"
         );
     }
+    Ok(fs::read_to_string(path)?.trim_end().to_owned())
+}
+
+pub async fn serve(opts: Options) -> Result<()> {
     let listener =
         tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, opts.port)).await?;
-    let auth = session::Auth::new(
-        &opts.user,
-        fs::read_to_string(&opts.password_file)?.trim_end(),
-        listener.local_addr()?.port(),
-        &opts.origins,
-    )?;
+    let port = listener.local_addr()?.port();
+    let auth = match (&opts.password_file, &opts.github_config) {
+        (Some(p), None) => session::Auth::new(&opts.user, &private_file(p)?, port, &opts.origins)?,
+        (None, Some(p)) => session::Auth::github(p, port, &opts.origins)?,
+        _ => anyhow::bail!("choose exactly one authentication provider"),
+    };
     let views = Shared::default();
-    if opts.demo {
+    let (p, offline) = if opts.demo {
         let (p, s) = demo()?;
+        (p, Some(s))
+    } else {
+        (policy(&opts.config)?, None)
+    };
+    let initial = plan::Workspace::new(p.project.iter().map(|r| r.name.as_str()));
+    let initial = if opts.demo {
+        initial.example(Utc::now().date_naive())?
+    } else {
+        initial
+    };
+    let path = opts
+        .workspace
+        .clone()
+        .or_else(|| (!opts.demo).then(|| PathBuf::from("data/workspace.json")));
+    if let Some(file) = &path {
+        ensure!(
+            file != &opts.cache && file != &opts.config,
+            "choose separate files for planning, configuration and CI cache"
+        );
+    }
+    let plans = Arc::new(RwLock::new(plan::Store::open(path, initial)?));
+    if offline.is_some() {
+        views.write().await.feed = relations::Feed::demo();
+    } else if !opts.no_board_sync {
+        let mut repos = Vec::new();
+        for pr in &p.project {
+            if collect::repo_name(&pr.name) && !repos.contains(&pr.name) {
+                repos.push(pr.name.clone());
+            }
+        }
+        if let Some(path) = &opts.link_evidence {
+            views.write().await.feed.evidence = relations::Evidence::read(path)?;
+        }
+        tokio::spawn(planning::refresh(
+            views.clone(),
+            plans.clone(),
+            repos,
+            opts.interval.max(1800),
+            opts.link_evidence.clone(),
+            relations::fetch::client()?,
+        ));
+    }
+    if let Some(s) = offline {
         views.write().await.current = Some(report::Report::new(&p, &s, true));
     } else {
-        let p = policy(&opts.config)?;
         if let Ok(bytes) = fs::read(&opts.cache) {
             if let Ok(old) = serde_json::from_slice::<report::Report>(&bytes) {
                 if !old.demo
@@ -240,7 +318,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         tokio::spawn(poll(opts, p, collect::Collector::new()?, views.clone()));
     }
     eprintln!("Xero Ops listening at {}", listener.local_addr()?);
-    axum::serve(listener, routes(views, auth))
+    axum::serve(listener, routes(views, auth, plans))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

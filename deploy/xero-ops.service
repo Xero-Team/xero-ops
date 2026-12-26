@@ -1,11 +1,13 @@
 [Unit]
-Description=Xero Ops authenticated release dashboard
+Description=Xero Ops authenticated planning and releases
 After=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h/.local/share/xero-ops
-# For a dedicated TLS proxy, append --origin https://ops.example.org to ExecStart.
+# For GitHub App authentication replace --user and --password-file with
+# --github-config %h/.config/xero-ops/github.toml --origin https://ops.example.org
+# A writable data directory is required. Back up data/workspace.json separately.
 ExecStart=%h/.local/share/xero-ops/xero-ops serve --config projects.toml --user ops --password-file %h/.config/xero-ops/password
 Restart=on-failure
 RestartSec=15

@@ -26,17 +26,17 @@ Use `--receipts PATH` for either check or serve. Keep a private JSON array of re
 
 ## Operations
 
-The polling service saves the last complete report by renaming a temporary file in the cache directory. An HTTP or GitHub read error is shown as incomplete. An explicit failing test is still a complete observation. After a restart, prior data is available from `/api/last-good` for the same ordered project list until a successful refresh. Use the GitHub collection timestamp when assessing workflow data. For private projects protect both the cache and downloads. The v0.1 viewer has one local account per deployment. For key rotation replace the password file and restart the service. The server does not trust client-supplied identity headers.
+The polling service saves the last complete report by renaming a temporary file in the cache directory. An HTTP or GitHub read error is shown as incomplete. An explicit failing test is still a complete observation. After a restart, prior data is available from `/api/last-good` for the same ordered project list until a successful refresh. Use the GitHub collection timestamp when assessing workflow data. For private projects protect both the cache and downloads. Choose either [GitHub organization login](github.md) or one local account. For local credential rotation replace the password file and restart the service. The server does not trust client-supplied identity headers.
 
 ## Sign-in and proxy configuration
 
-Use one randomly generated password of 32 to 256 printable ASCII characters without spaces. Restrict the file to its owner. The page at `/login` and its static assets contain no project data. The browser uses a host-only HttpOnly cookie, and the process keeps a fingerprint of the random session identifier in memory. Sessions expire 12 hours after issuance. A restart signs everyone out. The 33rd session replaces the oldest of 32. Five failed attempts in a 30-second window trigger a shared cooldown for the account. A throttled login returns 429 with a `Retry-After` value in seconds.
+For local mode use one randomly generated password of 32 to 256 printable ASCII characters without spaces. Restrict the file to its owner. The page at `/login` and its static assets contain no project data. The browser uses a host-only HttpOnly cookie, and the process keeps a fingerprint of the random session identifier in memory. Local sessions last up to 12 hours. GitHub sessions last up to one hour. A restart signs everyone out. The 257th session replaces the oldest of 256. Five failed attempts in a 30-second window trigger a shared cooldown for the account. A throttled login returns 429 with a `Retry-After` value in seconds.
 
 The server always listens on `127.0.0.1`. It accepts the loopback IP and `localhost` at the bound port. Register each additional browser address explicitly. For example, use `--origin http://127.0.0.1:19843` with a local SSH forward on port 19843. An HTTP address must be loopback, private IPv4, or in the shared IPv4 range used by Tailscale. The operator is responsible for ensuring encryption on any remote path. Use a dedicated hostname because cookies are shared across ports on the same host.
 
 For an HTTPS reverse proxy, add `--origin https://ops.example.org` to the service command. Serve the app at the root of that dedicated hostname. Terminate TLS at the proxy, redirect HTTP traffic to HTTPS and preserve the external Host including any non-default port. Forward the browser's original Origin header unchanged. Keep the upstream on loopback. The app selects Secure, host-prefixed cookies for the configured HTTPS origin. It does not infer HTTPS from forwarded headers. Declaring an origin does not provision DNS or TLS.
 
-The following Nginx location belongs inside the matching TLS server block. Configure your own certificate and rate limits, and keep passwords, cookies and request bodies out of proxy logs.
+The following Nginx location belongs inside the matching TLS server block. For GitHub mode and plan imports, use the [additional proxy rules](github.md#proxy-settings). Configure your own certificate and rate limits, and keep passwords, cookies and request bodies out of proxy logs.
 
 ~~~nginx
 location / {
@@ -51,11 +51,11 @@ location / {
 
 ### HTTP clients
 
-In 0.1.1, clients that previously sent HTTP Basic credentials should use a private cookie jar. Send the matching `Origin` header on each POST. An anonymous dashboard visit redirects to the login page. Protected API and export requests return 401 without a browser authentication challenge.
+For interactive use, pair the [Ops CLI](planning.md) in a signed-in browser. HTTP clients should use a private cookie jar. Send the matching `Origin` header on each POST. An anonymous dashboard visit redirects to the login page. Protected API and export requests return 401 without a browser authentication challenge.
 
 | Method | Route | Contract |
 |---|---|---|
-| POST | `/api/login` | Send JSON with string fields `username` and `password` and content type `application/json`. A successful response is 204 with Set-Cookie. |
+| POST | `/api/login` | In local mode only. Send JSON with string fields `username` and `password` and content type `application/json`. A successful response is 204 with Set-Cookie. |
 | GET | `/api/session` | Returns `username` and `expires_in` in seconds. |
 | GET | `/api/report` | Returns the current collection. A 503 response may mean the first poll is pending. |
 | POST | `/api/logout` | Revokes this session, clears the cookie and returns 204. |

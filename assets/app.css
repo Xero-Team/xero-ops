@@ -78,3 +78,11 @@ footer{padding:22px 0 40px;gap:10px;font-size:.77rem;color:var(--muted)}
 @media(max-width:840px){#user-name,.bar .line,.bar .muted{display:none}.bar{gap:14px}}
 @media(max-width:500px){#logout-label{position:absolute;overflow:hidden;clip-path:inset(50%);width:1px;height:1px}#logout{width:40px;min-height:44px;justify-content:center}#logout svg{width:20px;height:20px}.bar{gap:10px}}
 @media(max-width:374px){#connection{font-size:0}#connection:before{vertical-align:middle;margin:0}}
+.workspace-tabs{display:flex;align-self:stretch;gap:24px;white-space:nowrap;margin-left:4px}
+.workspace-tabs a{display:flex;align-items:center;color:#60716d;font-weight:560;border-bottom:2px solid transparent;padding-top:2px}
+.workspace-tabs a:hover,.workspace-tabs [aria-current=page]{color:var(--accent);border-color:currentColor}
+@media(max-width:970px){.workspace-tabs{gap:14px}.bar{gap:12px}.bar .line{display:none}}
+@media(max-width:700px){.bar{flex-wrap:wrap;height:auto;min-height:88px;gap:0 14px;padding-top:8px}.workspace-tabs{order:2;flex-basis:100%;gap:24px;margin:0;min-height:40px}.workspace-tabs a{padding:8px 2px}.brand svg{width:28px;height:28px}.heading{margin-top:24px}}
+
+@media(min-width:701px) and (max-width:880px){#connection{font-size:0}#connection:before{vertical-align:middle;margin:0}}
+@media(max-width:700px){.workspace-tabs{gap:0;justify-content:space-between}}

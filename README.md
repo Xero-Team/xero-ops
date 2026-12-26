@@ -2,11 +2,20 @@
 
 [![CI](https://github.com/Xero-Team/xero-ops/actions/workflows/ci.yml/badge.svg)](https://github.com/Xero-Team/xero-ops/actions/workflows/ci.yml) · [MIT](LICENSE) · [中文指南](docs/zh-CN.md) · [Configuration](docs/configuration.md)
 
-A read-only release desk for self-hosted teams. Check a specific commit, count consecutive scheduled runs, and keep runtime and recovery evidence separate. Every automated GitHub verdict links to the original run when available.
+Xero Ops is a self-hosted workspace for open-source maintainers. Plan a release on a Gantt chart, connect the roadmap to issues and pull requests, then verify the exact candidate commit. The browser and CLI edit the same versioned plan. GitHub access is read-only.
+
+![Project timeline with simulated tasks](docs/planning.png)
+
+| View | What you can do |
+| --- | --- |
+| **Planning** | Create projects, edit milestones and dependencies, drag a bar to preview a date change and review recent edits. |
+| **Board** | Track open issues and PRs, find unplanned work and distinguish GitHub closing links from text references. |
+| **Release checks** | Inspect candidate evidence and streaks. Keep planned progress separate from CI and recovery results. |
+| **CLI** | Pair in the browser, preview Markdown or JSON schedules, import a batch, and view a weekly timeline. |
+
+[Planning and CLI](docs/planning.md) · [GitHub App login](docs/github.md) · [Board screenshot](docs/board.png) · [Release view](docs/dashboard.png)
 
 The built-in examples cover **Nilix** and **zpdf**. See [the live policy](examples/projects.toml) for how a monolithic kernel and a PDF library use different release rules. The policies are advisory. Publishing and merging stay with maintainers.
-
-![Example snapshot of the bilingual release dashboard](docs/dashboard.png)
 
 ## Try it
 
@@ -28,7 +37,9 @@ The check command returns 0 for all required groups passing, 1 for a known block
 
 ## Run the dashboard
 
-The dashboard has a built-in sign-in page in Chinese and English. It uses one local account with a randomly generated password in an owner-only file. The server listens on IPv4 loopback. Keep that listener private and use a dedicated HTTPS hostname or a protected tunnel for remote access.
+Use [GitHub App authentication](docs/github.md) for a shared workspace restricted to named organizations. Each signed-in member can read reports and edit all projects. For a local trial, the following example uses a single account and a long random password. Choose one sign-in provider per process.
+
+The server listens on IPv4 loopback. Keep that listener private and use a dedicated HTTPS hostname or a protected tunnel for remote access.
 
 ![The Xero Ops sign-in page](docs/login.png)
 
@@ -40,11 +51,27 @@ mkdir -p secrets
 
 Open [the sign-in page](http://127.0.0.1:9843/login) in a browser with JavaScript and cookies enabled. Enter `ops` and the generated password. Add `--demo` to run offline. After signing in you can switch projects, inspect evidence, download reports or sign out from the header. Direct links such as `/#Xero-Team/zpdf` preserve the selected project through sign-in.
 
-**Upgrading from 0.1.0** keeps the username and password file. Sessions replace HTTP Basic for all browser and API access. If the address in your browser differs from the local listener, add an explicit `--origin` for that address. See [sessions and proxies](docs/configuration.md#sign-in-and-proxy-configuration) and the Linux [user service template](deploy/xero-ops.service).
+For an offline preview add `--demo` to the server command. With that option the timeline and board contain sample data. Changes live in memory unless you specify `--workspace`. The CLI can be used from another shell.
+
+~~~sh
+export PATH="$PWD/target/release:$PATH"
+xero-ops login --server http://127.0.0.1:9843 --open
+xero-ops board Nilix
+xero-ops plan gantt Nilix --weeks 12
+xero-ops project add "Example plan"
+xero-ops plan import "Example plan" examples/roadmap.md --section "Next milestone"
+~~~
+
+Review the preview and repeat the last command with `--apply` to commit the batch. See [full CLI examples](docs/planning.md).
+
+**Upgrading from 0.1.x** preserves local login when using the same password file. The live workspace defaults to `data/workspace.json`. Back up that file and the release policy separately. Check proxy limits before importing documents. If the address in your browser differs from the local listener, add an explicit `--origin` for that address. See [sessions and proxies](docs/configuration.md#sign-in-and-proxy-configuration) and the Linux [user service template](deploy/xero-ops.service).
 
 | Authenticated route | Output |
 |---|---|
 | `/` | Project list and expandable evidence |
+| `/plans`, `/board`, `/cli` | Planning, GitHub relationships and CLI pairing |
+| `/api/workspace` | GET the workspace or POST a revisioned edit |
+| `/api/board` | GitHub status and roadmap links with collection timestamps |
 | `/api/session` | Signed-in username and seconds remaining |
 | `/api/report` | Current report, GitHub polling time and collection state |
 | `/api/last-good` | Last complete collection, including failing tests if any |
@@ -71,4 +98,4 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 
 ## Contributing
 
-Run `cargo fmt --check`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings` `node --check assets/app.js` and `node --check assets/login.js`. Add a passing case, a failing case and a missing-evidence case when extending a rule. Use public observations or synthetic fixtures and keep private endpoints, credentials and internal project lists outside the repository.
+Run `cargo fmt --check`, `cargo test --locked`, and `cargo clippy --locked --all-targets -- -D warnings`. Check each browser script with `node --check`. Run `cargo build --locked` and `python3 scripts/smoke.py target/debug/xero-ops` to exercise the CLI on loopback. Add a passing case, a failing case and a missing-evidence case when extending a rule. Use public observations or synthetic fixtures and keep private endpoints, credentials and internal project lists outside the repository.

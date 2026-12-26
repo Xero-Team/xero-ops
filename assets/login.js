@@ -108,7 +108,8 @@ form.addEventListener('submit', async event => {
       password.value = '';
       const verify = await fetch('/api/session',{cache:'no-store',signal:AbortSignal.timeout(10000)});
       if (verify.ok) {
-        location.replace('/'+location.hash);
+        const view = query.get('view');
+        location.replace((view==='cli'?'/cli':view==='plans'?'/plans':view==='board'?'/board':'/')+location.hash);
         return;
       }
       error = verify.status===401 ? 'cookies' : 'unavailable';

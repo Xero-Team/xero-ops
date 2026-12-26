@@ -4,7 +4,10 @@ use chrono::{DateTime, Datelike, Duration, Timelike, Utc};
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+mod cli;
 mod collect;
+mod plan;
+mod relations;
 mod report;
 mod services;
 mod web;
@@ -289,28 +292,27 @@ fn summary(rows: &[(&str, Decision)]) -> &'static str {
 }
 
 #[derive(Parser)]
-#[command(version, about = "Read-only release and service checks")]
+#[command(version, about = "Project plans, Gantt charts and release checks")]
 struct Cli {
+    #[command(flatten)]
+    connection: cli::Connection,
     #[command(subcommand)]
     command: Command,
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Serve the authenticated read-only dashboard on loopback
+    #[command(flatten)]
+    Workspace(cli::Commands),
+    /// Serve the authenticated dashboard on loopback
     Serve(web::Options),
     /// Replay a fixed example without network access
-    Demo {
-        #[arg(long)]
-        json: bool,
-    },
+    Demo,
     /// Collect live evidence. 0 pass, 1 blocked, 2 unverified/error
     Check {
         #[arg(short, long, default_value = "examples/projects.toml")]
         config: PathBuf,
         #[arg(long)]
         receipts: Option<PathBuf>,
-        #[arg(long)]
-        json: bool,
     },
 }
 
@@ -349,25 +351,27 @@ async fn main() -> std::process::ExitCode {
     }
 }
 async fn run() -> Result<std::process::ExitCode> {
-    let (p, s, json, replay) = match Cli::parse().command {
+    let args = Cli::parse();
+    let json = args.connection.json;
+    let (p, s, replay) = match args.command {
+        Command::Workspace(command) => {
+            cli::run(command, args.connection).await?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
         Command::Serve(opts) => {
             web::serve(opts).await?;
             return Ok(std::process::ExitCode::SUCCESS);
         }
-        Command::Demo { json } => {
+        Command::Demo => {
             let (p, s) = demo()?;
-            (p, s, json, true)
+            (p, s, true)
         }
-        Command::Check {
-            config,
-            receipts,
-            json,
-        } => {
+        Command::Check { config, receipts } => {
             let p = policy(&config)?;
             let mut collector = collect::Collector::new()?;
             let mut s = collector.fetch(&p).await;
             services::update(&collector, &p, &mut s, receipts.as_deref()).await?;
-            (p, s, json, false)
+            (p, s, false)
         }
     };
     validate(&p, &s).map_err(anyhow::Error::msg)?;

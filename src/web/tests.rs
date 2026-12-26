@@ -9,8 +9,16 @@ const HOST: &str = "127.0.0.1:9843";
 const LOCAL: &str = "http://127.0.0.1:9843";
 const TLS: &str = "https://ops.example.test";
 const PROTECTED: &[&str] = &[
+    "/session.js",
+    "/api/board",
+    "/board.js",
+    "/board.css",
     "/app.css",
     "/app.js",
+    "/api/workspace",
+    "/plans.js",
+    "/plans.css",
+    "/cli.js",
     "/health",
     "/api/report",
     "/api/last-good",
@@ -27,7 +35,17 @@ fn dashboard() -> Router {
         previous: Some(view),
         ..Default::default()
     };
-    routes(Arc::new(RwLock::new(views)), auth)
+    routes(
+        Arc::new(RwLock::new(views)),
+        auth,
+        Arc::new(RwLock::new(
+            plan::Store::open(
+                None,
+                plan::Workspace::new(["Zero-kernel/Nilix", "Xero-Team/zpdf"]),
+            )
+            .unwrap(),
+        )),
+    )
 }
 
 fn get_page(path: &str) -> Builder {
@@ -228,4 +246,113 @@ fn validate_server_credentials_and_origin_settings() {
     ] {
         assert!(session::Auth::new("ops", &pw, 9843, &[raw.to_owned()]).is_ok());
     }
+}
+
+#[tokio::test]
+async fn page_targets_and_versioned_workspace_api() {
+    let app = dashboard();
+    for (path, target) in [
+        ("/plans", "/login?view=plans"),
+        ("/board", "/login?view=board"),
+        ("/cli", "/login?view=cli"),
+    ] {
+        let res = request(&app, get_page(path), "").await;
+        assert_eq!(res.status(), 303);
+        assert_eq!(res.headers()[header::LOCATION], target);
+    }
+    let raw = sign_in(&app, post_to("/api/login", LOCAL)).await;
+    let signed = || post_to("/api/workspace", LOCAL).header(header::COOKIE, cookie(&raw));
+    let edit = serde_json::json!({"revision":0,"command":{"op":"create_project","fields":{"name":"Feature","summary":"A".repeat(500)}}});
+    assert_eq!(
+        request(&app, post_to("/api/workspace", LOCAL), edit.to_string())
+            .await
+            .status(),
+        401
+    );
+    assert_eq!(
+        request(&app, signed(), edit.to_string()).await.status(),
+        200
+    );
+    assert_eq!(
+        request(&app, signed(), edit.to_string()).await.status(),
+        409
+    );
+    let bad = serde_json::json!({"revision":1,"command":{"op":"create_project","fields":{"name":"Feature"}}});
+    assert_eq!(request(&app, signed(), bad.to_string()).await.status(), 422);
+    let items=(1..=3).map(|i|serde_json::json!({"title":i.to_string(),"note":"A".repeat(1200),"start":"2027-01-01","end":"2027-01-02"})).collect::<Vec<_>>();
+    let import =
+        serde_json::json!({"revision":1,"command":{"op":"import","project":1,"items":items}});
+    let (a, b) = tokio::join!(
+        request(&app, signed(), import.to_string()),
+        request(&app, signed(), import.to_string())
+    );
+    assert!(matches!(
+        (a.status().as_u16(), b.status().as_u16()),
+        (200, 409) | (409, 200)
+    ));
+    let response = request(
+        &app,
+        get_page("/api/workspace").header(header::COOKIE, cookie(&raw)),
+        "",
+    )
+    .await;
+    let w: plan::Workspace = serde_json::from_str(&text(response).await).unwrap();
+    assert_eq!(w.revision, 2);
+    assert_eq!(w.tasks.len(), 3);
+    assert_eq!(w.tasks[0].updated_by, "demo");
+}
+#[tokio::test]
+async fn cli_grants_are_bound_to_browser_identity_origin_and_one_exchange() {
+    let app = dashboard();
+    let secret = serde_json::json!({"secret":"t".repeat(43)}).to_string();
+    let start = request(&app, post_to("/api/cli/start", LOCAL), secret.clone()).await;
+    let info: serde_json::Value = serde_json::from_str(&text(start).await).unwrap();
+    let approve = serde_json::json!({"code":info["code"]}).to_string();
+    let poll = || request(&app, post_to("/api/cli/finish", LOCAL), secret.clone());
+    assert_eq!(poll().await.status(), 202);
+    assert_eq!(
+        request(&app, post_to("/api/cli/approve", LOCAL), approve.clone())
+            .await
+            .status(),
+        401
+    );
+    let raw = sign_in(&app, post_to("/api/login", LOCAL)).await;
+    let grant = || {
+        request(
+            &app,
+            post_to("/api/cli/approve", LOCAL).header(header::COOKIE, cookie(&raw)),
+            approve.clone(),
+        )
+    };
+    assert_eq!(grant().await.status(), 204);
+    assert_eq!(grant().await.status(), 400);
+    assert_eq!(
+        request(&app, post_to("/api/cli/finish", TLS), secret.clone())
+            .await
+            .status(),
+        410
+    );
+    let session = poll().await;
+    assert_eq!(session.status(), 204);
+    let cli = cookie(session.headers()[header::SET_COOKIE].to_str().unwrap());
+    let check = request(
+        &app,
+        get_page("/api/session").header(header::COOKIE, cli),
+        "",
+    )
+    .await;
+    let actor: serde_json::Value = serde_json::from_str(&text(check).await).unwrap();
+    assert_eq!(actor["cli"], true);
+    assert_eq!(actor["username"], "demo");
+    assert_eq!(
+        request(
+            &app,
+            post_to("/api/cli/approve", LOCAL).header(header::COOKIE, cli),
+            approve.clone()
+        )
+        .await
+        .status(),
+        403
+    );
+    assert_eq!(poll().await.status(), 410);
 }

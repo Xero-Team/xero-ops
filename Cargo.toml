@@ -1,9 +1,9 @@
 [package]
 name = "xero-ops"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
-description = "Read-only release, runtime and recovery checks for self-hosted open-source projects"
+description = "Project planning, Gantt charts and verifiable release checks for open-source teams"
 repository = "https://github.com/Xero-Team/xero-ops"
 publish = false
 

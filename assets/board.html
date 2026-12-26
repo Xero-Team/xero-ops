@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Xero Ops · 关联看板</title>
+    <link rel="stylesheet" href="/app.css" />
+    <script src="/session.js" defer></script>
+    <link rel="stylesheet" href="/plans.css" />
+    <link rel="stylesheet" href="/board.css" />
+    <script src="/board.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="/"
+          ><svg role="img" aria-label="Xero" width="32" height="32" viewBox="0 0 32 32">
+            <rect width="32" height="32" rx="9" fill="#132c29" />
+            <path d="M7 8h6l12 16h-6z" fill="#fafcf8" />
+            <path d="M18.8 8h6.1L19 15.7l-3-4zM13 16.3l3 4-2.8 3.7H7z" fill="#9de4a6" /></svg
+          >Xero Ops</a
+        >
+        <span class="line"></span>
+        <div class="workspace-tabs" role="navigation">
+          <a id="checks-link" href="/">发布验收</a><a id="plans-link" href="/plans">项目规划</a
+          ><a href="/board" id="board-link" aria-current="page">关联看板</a><a href="/cli">CLI</a>
+        </div>
+        <span id="connection" role="status"></span>
+        <button id="language" type="button">EN</button>
+        <span class="line"></span>
+        <span id="user-name"></span>
+        <button id="logout" type="button">
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            width="17"
+            height="17"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5M10 12h11m-5-5 5 5-5 5" /></svg
+          ><span id="logout-label">退出登录</span>
+        </button>
+      </div>
+    </header>
+    <main class="wrap">
+      <section class="heading">
+        <div>
+          <div class="kicker">OPERATIONS / 03</div>
+          <h1 id="title">关联看板</h1>
+          <p id="time" class="muted"></p>
+        </div>
+        <div class="actions">
+          <a class="btn" id="roadmap" href="/plans">查看甘特图 ↗</a>
+          <button type="button" class="btn solid" id="refresh">刷新</button>
+        </div>
+      </section>
+      <div id="warning" role="status" hidden></div>
+      <section id="insights" aria-label="GitHub overview"></section>
+      <div class="filters">
+        <select id="project"></select
+        ><select id="status"></select>
+        <select id="task-filter"></select>
+        <input type="search" id="search" maxlength="144" placeholder="搜索计划、Issue 或 PR" />
+        <button type="button" id="clear">重置</button>
+      </div>
+      <div id="subline"><span id="found" role="status"></span><span id="origin"></span></div>
+      <div id="lanes"></div>
+      <section id="sources"></section>
+      <footer><span>Xero Ops / v0.2.0</span><span id="footer"></span></footer>
+    </main>
+    <dialog id="link-sheet" aria-labelledby="link-title">
+      <form id="link-form">
+        <div class="panel-heading">
+          <h2 id="link-title">关联计划</h2>
+          <button type="button" id="close">×</button>
+        </div>
+        <div id="fields">
+          <p id="subject"></p>
+          <label
+            ><span id="plan-label"></span
+            ><select id="plan-choice" required></select
+          ></label>
+          <p id="link-info" class="hint"></p>
+          <a class="link" id="create-linked" href="/plans"></a>
+        </div>
+        <p id="validation" role="alert" hidden></p>
+        <div id="panel-actions">
+          <button class="btn" id="cancel" type="button">取消</button>
+          <button class="btn solid" id="confirm" type="submit">确认关联</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

@@ -1,4 +1,8 @@
-//! Browser sessions for one local operator. Session tokens never enter the report cache.
+//! Origin-bound web and CLI sessions. No GitHub credentials are stored in sessions.
+mod github;
+#[cfg(test)]
+mod github_tests;
+mod pairing;
 use super::*;
 use axum::{
     extract::{DefaultBodyLimit, Request},
@@ -18,11 +22,37 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
 const LIFETIME: Delay = Delay::from_secs(12 * 60 * 60);
-const MAX_SESSIONS: usize = 32;
+const MAX_SESSIONS: usize = 256;
 const COOLDOWN: Delay = Delay::from_secs(30);
 const LIMIT: usize = 5;
 
 type Fingerprint = [u8; 32];
+
+#[derive(Clone, Debug, Serialize)]
+pub(super) struct Actor {
+    pub username: String,
+    pub github_id: Option<u64>,
+    pub organizations: Vec<String>,
+    pub cli: bool,
+}
+impl Actor {
+    fn local(username: &str) -> Self {
+        Self {
+            username: username.to_owned(),
+            github_id: None,
+            organizations: Vec::new(),
+            cli: false,
+        }
+    }
+}
+
+fn random() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("session unavailable"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
 fn fingerprint(b: &[u8]) -> Fingerprint {
     let mut result = [0; 32];
     result.copy_from_slice(digest::digest(&digest::SHA256, b).as_ref());
@@ -76,26 +106,26 @@ impl Origin {
             "xero_ops_session"
         }
     }
-    fn cookie(&self, token: &str) -> String {
+    fn set_cookie(&self, name: &str, token: &str, lifetime: Delay) -> String {
         let age = if token.is_empty() {
             0
         } else {
-            LIFETIME.as_secs()
+            lifetime.as_secs()
         };
         let tls = if self.secure { "; Secure" } else { "" };
-        format!(
-            "{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{tls}",
-            self.name()
-        )
+        format!("{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{tls}")
     }
     fn read(&self, headers: &HeaderMap) -> Option<Fingerprint> {
+        Self::read_named(self.name(), headers)
+    }
+    fn read_named(name: &str, headers: &HeaderMap) -> Option<Fingerprint> {
         let mut values = headers
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok())
             .flat_map(|s| s.split(';'))
             .filter_map(|entry| entry.trim().split_once('='))
-            .filter(|(key, _)| *key == self.name())
+            .filter(|(key, _)| *key == name)
             .map(|(_, v)| v);
         let value = values.next()?;
         if values.next().is_some() || value.len() != 43 {
@@ -106,6 +136,7 @@ impl Origin {
 }
 
 struct Session {
+    actor: Actor,
     id: Fingerprint,
     origin: String,
     expires: Instant,
@@ -116,38 +147,50 @@ struct Tokens {
     failed: VecDeque<Instant>,
 }
 impl Tokens {
+    fn lookup(
+        &mut self,
+        origin: &Origin,
+        id: Option<Fingerprint>,
+        now: Instant,
+    ) -> Option<(Actor, Delay)> {
+        self.active.retain(|entry| entry.expires > now);
+        let id = id?;
+        self.active
+            .iter()
+            .find(|s| s.id == id && s.origin == origin.base)
+            .map(|s| (s.actor.clone(), s.expires.duration_since(now)))
+    }
     fn remaining(
         &mut self,
         origin: &Origin,
         id: Option<Fingerprint>,
         now: Instant,
     ) -> Option<Delay> {
-        self.active.retain(|entry| entry.expires > now);
-        let id = id?;
-        self.active
-            .iter()
-            .find(|s| s.id == id && s.origin == origin.base)
-            .map(|s| s.expires.duration_since(now))
+        self.lookup(origin, id, now).map(|(_, left)| left)
     }
     fn revoke(&mut self, origin: &Origin, id: Option<Fingerprint>) {
         self.active
             .retain(|s| Some(s.id) != id || s.origin != origin.base);
     }
-    fn issue(&mut self, origin: &Origin, old: Option<Fingerprint>, now: Instant) -> Result<String> {
-        let mut bytes = [0u8; 32];
-        SystemRandom::new()
-            .fill(&mut bytes)
-            .map_err(|_| anyhow::anyhow!("session unavailable"))?;
-        let token = URL_SAFE_NO_PAD.encode(bytes);
+    fn issue(
+        &mut self,
+        origin: &Origin,
+        old: Option<Fingerprint>,
+        now: Instant,
+        actor: Actor,
+        lifetime: Delay,
+    ) -> Result<String> {
+        let token = random()?;
         self.revoke(origin, old);
         self.active.retain(|s| s.expires > now);
         if self.active.len() >= MAX_SESSIONS {
             self.active.pop_front();
         }
         self.active.push_back(Session {
+            actor,
             id: fingerprint(token.as_bytes()),
             origin: origin.base.clone(),
-            expires: now + LIFETIME,
+            expires: now + lifetime,
         });
         Ok(token)
     }
@@ -162,11 +205,13 @@ impl Tokens {
 }
 
 pub(super) struct Auth {
-    username: String,
-    key: Fingerprint,
+    local: Option<(String, Fingerprint)>,
+    github: Option<github::GitHub>,
     origins: BTreeMap<String, Origin>,
     tokens: Mutex<Tokens>,
+    pairs: Mutex<pairing::Pairs>,
 }
+
 impl Auth {
     pub(super) fn new(
         user: &str,
@@ -180,6 +225,23 @@ impl Auth {
                 && password.bytes().all(|b| b.is_ascii_graphic()),
             "use a simple login and 32–256 random printable ASCII characters"
         );
+        Self::build(
+            Some((user.to_string(), login_key(user, password))),
+            None,
+            port,
+            extra,
+        )
+    }
+    pub(super) fn github(path: &Path, port: u16, extra: &[String]) -> Result<Arc<Self>> {
+        let provider = github::GitHub::new(path)?;
+        Self::build(None, Some(provider), port, extra)
+    }
+    fn build(
+        local: Option<(String, Fingerprint)>,
+        github: Option<github::GitHub>,
+        port: u16,
+        extra: &[String],
+    ) -> Result<Arc<Self>> {
         let mut origins = BTreeMap::new();
         for raw in [
             format!("http://127.0.0.1:{port}"),
@@ -193,12 +255,42 @@ impl Auth {
                 ensure!(other.base == origin.base, "conflicting origin schemes");
             }
         }
+        if let Some(g) = &github {
+            ensure!(
+                origins.values().any(|o| o.base == g.base && o.secure),
+                "register the GitHub callback HTTPS origin with --origin"
+            );
+        }
         Ok(Arc::new(Self {
-            username: user.into(),
-            key: login_key(user, password),
+            local,
+            github,
             origins,
             tokens: Mutex::default(),
+            pairs: Mutex::default(),
         }))
+    }
+    fn lifetime(&self) -> Delay {
+        if self.github.is_some() {
+            Delay::from_secs(3600)
+        } else {
+            LIFETIME
+        }
+    }
+    async fn issue(
+        &self,
+        origin: &Origin,
+        headers: &HeaderMap,
+        actor: Actor,
+        lifetime: Delay,
+    ) -> Result<String> {
+        let token = self.tokens.lock().await.issue(
+            origin,
+            origin.read(headers),
+            Instant::now(),
+            actor,
+            lifetime,
+        )?;
+        Ok(origin.set_cookie(origin.name(), &token, lifetime))
     }
     fn origin(&self, req: &Request) -> Option<Origin> {
         let headers = req.headers();
@@ -223,6 +315,7 @@ impl Auth {
 }
 
 async fn guard(State(auth): State<Arc<Auth>>, mut req: Request, next: Next) -> Response {
+    let callback = req.uri().path().starts_with("/auth/github/");
     let mut response = if let Some(origin) = auth.origin(&req) {
         req.extensions_mut().insert(origin);
         next.run(req).await
@@ -245,7 +338,11 @@ async fn guard(State(auth): State<Arc<Auth>>, mut req: Request, next: Next) -> R
     );
     h.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("same-origin"),
+        HeaderValue::from_static(if callback {
+            "no-referrer"
+        } else {
+            "same-origin"
+        }),
     );
     h.insert(
         "cross-origin-resource-policy",
@@ -261,18 +358,25 @@ fn error(status: StatusCode, code: &str) -> Response {
 async fn require_session(
     State(auth): State<Arc<Auth>>,
     Extension(origin): Extension<Origin>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let remaining =
         auth.tokens
             .lock()
             .await
-            .remaining(&origin, origin.read(req.headers()), Instant::now());
-    if remaining.is_some() {
+            .lookup(&origin, origin.read(req.headers()), Instant::now());
+    if let Some((actor, _)) = remaining {
+        req.extensions_mut().insert(actor);
         next.run(req).await
-    } else if req.uri().path() == "/" {
-        Redirect::to("/login").into_response()
+    } else if matches!(req.uri().path(), "/" | "/plans" | "/board" | "/cli") {
+        let target = match req.uri().path() {
+            "/plans" => "/login?view=plans",
+            "/board" => "/login?view=board",
+            "/cli" => "/login?view=cli",
+            _ => "/login",
+        };
+        Redirect::to(target).into_response()
     } else {
         error(StatusCode::UNAUTHORIZED, "sign_in_required")
     }
@@ -290,6 +394,9 @@ async fn login(
     headers: HeaderMap,
     Json(input): Json<Login>,
 ) -> Response {
+    let Some((username, key)) = &auth.local else {
+        return error(StatusCode::FORBIDDEN, "github_required");
+    };
     let mut store = auth.tokens.lock().await;
     let now = Instant::now();
     if let Some(seconds) = store.retry_after(now) {
@@ -299,17 +406,17 @@ async fn login(
         return res;
     }
     let provided = login_key(&input.username, &input.password);
-    if !bool::from(auth.key.ct_eq(&provided)) {
+    if !bool::from(key.ct_eq(&provided)) {
         store.failed.push_back(now);
         return error(StatusCode::UNAUTHORIZED, "invalid_credentials");
     }
     store.failed.clear();
-    match store.issue(&origin, origin.read(&headers), now) {
-        Ok(token) => (
-            StatusCode::NO_CONTENT,
-            [(header::SET_COOKIE, origin.cookie(&token))],
-        )
-            .into_response(),
+    drop(store);
+    match auth
+        .issue(&origin, &headers, Actor::local(username), auth.lifetime())
+        .await
+    {
+        Ok(cookie) => (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response(),
         Err(_) => error(StatusCode::SERVICE_UNAVAILABLE, "session_unavailable"),
     }
 }
@@ -324,7 +431,10 @@ async fn logout(
         .revoke(&origin, origin.read(&headers));
     (
         StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, origin.cookie(""))],
+        [(
+            header::SET_COOKIE,
+            origin.set_cookie(origin.name(), "", Delay::ZERO),
+        )],
     )
         .into_response()
 }
@@ -333,19 +443,24 @@ async fn current(
     Extension(origin): Extension<Origin>,
     headers: HeaderMap,
 ) -> Response {
-    let remaining =
-        auth.tokens
-            .lock()
-            .await
-            .remaining(&origin, origin.read(&headers), Instant::now());
-    if let Some(left) = remaining {
-        Json(serde_json::json!({"username":auth.username,"expires_in":left.as_secs()}))
-            .into_response()
+    let info = auth
+        .tokens
+        .lock()
+        .await
+        .lookup(&origin, origin.read(&headers), Instant::now());
+    if let Some((actor, left)) = info {
+        Json(serde_json::json!({"username":actor.username,"github_id":actor.github_id,"organizations":actor.organizations,
+            "cli":actor.cli,"expires_in":left.as_secs()})).into_response()
     } else {
         error(StatusCode::UNAUTHORIZED, "sign_in_required")
     }
 }
+#[derive(Deserialize)]
+struct PageQuery {
+    view: Option<String>,
+}
 async fn page(
+    axum::extract::Query(query): axum::extract::Query<PageQuery>,
     State(auth): State<Arc<Auth>>,
     Extension(origin): Extension<Origin>,
     headers: HeaderMap,
@@ -357,7 +472,15 @@ async fn page(
         .remaining(&origin, origin.read(&headers), Instant::now())
         .is_some()
     {
-        Redirect::to("/").into_response()
+        Redirect::to(match query.view.as_deref() {
+            Some("plans") => "/plans",
+            Some("board") => "/board",
+            Some("cli") => "/cli",
+            _ => "/",
+        })
+        .into_response()
+    } else if auth.github.is_some() {
+        Html(include_str!("../../assets/github.html")).into_response()
     } else {
         Html(include_str!("../../assets/login.html")).into_response()
     }
@@ -393,6 +516,22 @@ pub(super) fn routes(protected: Router, auth: Arc<Auth>) -> Router {
                 )
             }),
         )
+        .route("/auth/github/start", post(github::start))
+        .route("/auth/github/callback", get(github::callback))
+        .route("/auth/github/complete", get(github::complete))
+        .route("/api/auth/config", get(github::config))
+        .route(
+            "/github.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../../assets/github.js"),
+                )
+            }),
+        )
+        .route("/api/cli/start", post(pairing::start))
+        .route("/api/cli/finish", post(pairing::finish))
+        .route("/api/cli/approve", post(pairing::approve))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/session", get(current))
@@ -417,7 +556,9 @@ mod tests {
         let (_, origin) = Origin::parse("http://127.0.0.1:9843").unwrap();
         let (_, other) = Origin::parse("http://localhost:9843").unwrap();
         let start = Instant::now();
-        let token = store.issue(&origin, None, start).unwrap();
+        let token = store
+            .issue(&origin, None, start, Actor::local("demo"), LIFETIME)
+            .unwrap();
         let id = Some(fingerprint(token.as_bytes()));
         assert_eq!(store.remaining(&other, id, start), None);
         assert_eq!(store.remaining(&origin, id, start), Some(LIFETIME));
@@ -433,9 +574,13 @@ mod tests {
         let mut store = Tokens::default();
         let (_, origin) = Origin::parse("http://localhost:9843").unwrap();
         let now = Instant::now();
-        let first = store.issue(&origin, None, now).unwrap();
+        let first = store
+            .issue(&origin, None, now, Actor::local("demo"), LIFETIME)
+            .unwrap();
         for _ in 0..MAX_SESSIONS {
-            store.issue(&origin, None, now).unwrap();
+            store
+                .issue(&origin, None, now, Actor::local("demo"), LIFETIME)
+                .unwrap();
         }
         assert_eq!(store.active.len(), MAX_SESSIONS);
         assert_eq!(

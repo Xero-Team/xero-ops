@@ -15,3 +15,9 @@ password
 *.key
 *.pem
 *.local
+
+github-client-secret
+cli.json
+*.ops-lock
+__pycache__/
+*.pyc

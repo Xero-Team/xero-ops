@@ -1,0 +1,10 @@
+# Copy outside source control. Use a dedicated client secret file with mode 0600.
+# Use the GitHub App client ID, which differs from its numeric application ID.
+client_id = "Iv1EXAMPLECLIENTID"
+client_secret_file = "github-client-secret"
+origin = "https://ops.example.org"
+
+# Replace these example names and IDs with the organizations allowed to sign in.
+[organizations]
+example-one = 101
+example-two = 102
