@@ -22,7 +22,16 @@ mkdir -p secrets
 ./target/release/xero-ops serve --config examples/projects.toml --password-file secrets/password
 ~~~
 
-浏览 [本机页面](http://127.0.0.1:9843/)，用该口令登录。远程浏览必须使用有加密保护的传输通道。可通过 SSH 转发或配置 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 访问，保留应用层认证。不要将 HTTP 登录入口直接开放到公网。
+打开 [登录页](http://127.0.0.1:9843/login)，输入 `ops` 和生成的口令。启用 JavaScript 和 Cookie 后可使用中英文界面、切换密码显示和从右上角退出。访问 `/#Xero-Team/zpdf` 这类项目链接时，登录完成会直接回到该项目。
+
+![Xero Ops 登录页](login.png)
+
+### 从 0.1.0 升级
+
+- 保留原来的用户名和密码文件。网页和 API 均改用会话，旧的 HTTP Basic 请求需要迁移。会话最长 12 小时，服务重启后需要重新登录。退出会同步到同一浏览器和站点的其他看板标签页。
+- 默认接受本机 `127.0.0.1` 和 `localhost` 以及服务实际端口。使用 SSH 转发到其他端口时，增加对应的参数，例如 `--origin http://127.0.0.1:19843`。多个入口可重复指定。
+- 远程访问使用加密通道。推荐使用独立 HTTPS 域名，在代理转发时保留原始 Host，并为服务增加 `--origin https://ops.example.org`。这个参数只登记允许访问的地址，证书和 TLS 由反向代理处理。不要直接将 HTTP 端口暴露在公网。
+- 未登录时看板会跳转至 `/login`，报告、下载和健康检查返回 401。脚本可使用[会话接口](configuration.md#sign-in-and-proxy-configuration)或直接运行 `xero-ops check`。
 
 ## 如何解读结果
 

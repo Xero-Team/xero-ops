@@ -1,6 +1,6 @@
 [package]
 name = "xero-ops"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 description = "Read-only release, runtime and recovery checks for self-hosted open-source projects"
@@ -16,6 +16,7 @@ toml = "0.8"
 anyhow = "1"
 axum = "0.7.9"
 base64 = "0.22"
+ring = "0.17.14"
 clap = { version = "4.6", features = ["derive"] }
 reqwest = {version = "0.12.28", default-features = false, features = ["rustls-tls", "json", "stream"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "net", "sync"] }

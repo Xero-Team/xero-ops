@@ -13,7 +13,8 @@ const link = (label, url, cls) => {
   a.rel = 'noopener noreferrer';
   return a;
 };
-let zh = localStorage.getItem('xero-language') !== 'en';
+let zh = true;
+try { zh = localStorage.getItem('xero-language') !== 'en'; } catch { /* optional preference */ }
 let selected = location.hash.slice(1);
 let data;
 const t = (a, b) => zh ? a : b;
@@ -44,7 +45,10 @@ const projectStatus = p => {
 function render() {
   document.documentElement.lang = t('zh-CN','en');
   byId('title').textContent = t('发布验收','Release checks');
+  document.title = byId('title').textContent+' · Xero Ops';
   byId('language').textContent = t('EN','中文');
+  byId('logout-label').textContent = t('退出登录','Sign out');
+  byId('logout').title = byId('logout-label').textContent;
   byId('download').textContent = t('下载报告 ↓','Report ↓');
   byId('footer').textContent = t('只读 · 每两分钟刷新页面数据','Read only · Refreshes every 2 minutes');
   if (!data) return;
@@ -118,28 +122,80 @@ function render() {
     }
   }
 }
+let leaving=false;
+let expiryTimer;
+function leave(reason) {
+  if (leaving) return;
+  leaving=true;
+  data=undefined;
+  document.body.replaceChildren();
+  location.replace('/login?'+reason+location.hash);
+}
+async function session() {
+  try {
+    const response = await fetch('/api/session',{cache:'no-store',signal:AbortSignal.timeout(11000)});
+    if (response.status===401) { leave('expired'); return; }
+    if (!response.ok || leaving) return;
+    const info = await response.json();
+    if (leaving) return;
+    byId('user-name').textContent=info.username;
+    clearTimeout(expiryTimer);
+    expiryTimer=setTimeout(()=>leave('expired'),(info.expires_in+1)*1000);
+  } catch { /* The report request shows connection errors. */ }
+}
+byId('logout').onclick=async()=>{
+  const button=byId('logout');
+  if (button.disabled) return;
+  button.disabled=true;
+  try {
+    const result=await fetch('/api/logout',{method:'POST',cache:'no-store',signal:AbortSignal.timeout(11000)});
+    if (!result.ok) throw new Error();
+    try { localStorage.setItem('xero-sign-out',String(Date.now())); } catch { /* optional */ }
+    leave('signed_out');
+  } catch {
+    if (leaving) return;
+    byId('warning').hidden=false;
+    byId('warning').textContent=t('未能退出登录，请检查连接后重试。','Could not sign out. Check your connection and try again.');
+    button.disabled=false;
+  }
+};
+window.addEventListener('storage',event=>{if (event.key==='xero-sign-out') leave('signed_out');});
+window.addEventListener('pageshow',event=>{if (event.persisted) location.reload();});
+window.addEventListener('pagehide',()=>{document.body.hidden=true;});
+document.addEventListener('visibilitychange',()=>{if (!document.hidden && !leaving) session();});
 async function load() {
   try {
-    const res = await fetch('/api/report',{cache:'no-store'});
+    const res = await fetch('/api/report',{cache:'no-store',signal:AbortSignal.timeout(20000)});
+    if (leaving) return;
+    if (res.status===401) {leave('expired');return;}
     if (res.status===503) {
       const pending=await res.json();
+      if (leaving) return;
       byId('connection').textContent=pending.refresh_failed?t('采集失败','Collection failed'):t('首次采集中…','Collecting…');
       byId('connection').className='waiting';
       byId('time').textContent=t('等待 GitHub 数据，稍后自动更新。','Waiting for GitHub. Retrying automatically.');
       return;
     }
     if (!res.ok) throw new Error();
-    data=await res.json();
+    const next=await res.json();
+    if (leaving) return;
+    data=next;
     render();
   } catch {
+    if (leaving) return;
     byId('connection').textContent=t('连接中断','Disconnected');
     byId('connection').className='waiting';
     byId('warning').hidden=false;
     byId('warning').textContent=t('无法刷新，保留上次读取的结果。','Could not refresh. Last results retained.');
   } finally {
-    setTimeout(load,data?120000:7000);
+    if (!leaving) setTimeout(load,data?120000:7000);
   }
 }
-byId('language').onclick=()=>{zh=!zh;localStorage.setItem('xero-language',zh?'zh':'en');render();};
+byId('language').onclick=()=>{
+  zh=!zh;
+  try { localStorage.setItem('xero-language',zh?'zh':'en'); } catch { /* optional */ }
+  render();
+};
+session();
 render();
 load();

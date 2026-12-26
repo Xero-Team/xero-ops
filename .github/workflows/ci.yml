@@ -22,6 +22,7 @@ jobs:
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
       - run: node --check assets/app.js
+      - run: node --check assets/login.js
       - run: cargo +stable run --quiet --locked -- demo --json | python3 -m json.tool > /dev/null
   image:
     runs-on: ubuntu-latest

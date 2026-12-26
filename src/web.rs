@@ -1,16 +1,14 @@
 //! Authenticated, read-only views of a single background collector.
 use super::*;
 use axum::{
-    extract::{Request, State},
-    http::{header, HeaderValue, StatusCode},
-    middleware::{self, Next},
+    extract::State,
+    http::{header, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::get,
     Json, Router,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
+mod session;
 use std::{path::Path, sync::Arc, time::Duration as Delay};
-use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
 
 #[derive(clap::Args)]
@@ -26,6 +24,9 @@ pub struct Options {
     /// A single randomly generated password, at least 32 ASCII characters
     #[arg(long)]
     password_file: PathBuf,
+    /// Additional trusted browser origin. Repeat for multiple addresses.
+    #[arg(long = "origin", value_name = "URL")]
+    origins: Vec<String>,
     /// GitHub polling interval in seconds
     #[arg(long,default_value_t=1800,value_parser=clap::value_parser!(u64).range(300..=86400))]
     interval: u64,
@@ -43,49 +44,6 @@ struct Views {
     error: bool,
 }
 type Shared = Arc<RwLock<Views>>;
-fn credentials(user: &str, secret: &str) -> Result<Arc<String>> {
-    ensure!(
-        collect::segment(user)
-            && (32..=256).contains(&secret.len())
-            && secret.bytes().all(|b| b.is_ascii_graphic()),
-        "use a simple login and 32–256 random printable ASCII characters"
-    );
-    Ok(Arc::new(format!(
-        "Basic {}",
-        STANDARD.encode(format!("{user}:{secret}"))
-    )))
-}
-async fn auth(State(expected): State<Arc<String>>, req: Request, next: Next) -> Response {
-    let provided = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .map_or(&[][..], HeaderValue::as_bytes);
-    let mut response = if bool::from(provided.ct_eq(expected.as_bytes())) {
-        next.run(req).await
-    } else {
-        (
-            StatusCode::UNAUTHORIZED,
-            [(
-                header::WWW_AUTHENTICATE,
-                "Basic realm=\"Xero Ops\", charset=\"UTF-8\"",
-            )],
-            "Authentication required",
-        )
-            .into_response()
-    };
-    let h = response.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static("default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    h.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    response
-}
 
 async fn json_view(State(s): State<Shared>) -> Response {
     let d = s.read().await;
@@ -144,8 +102,8 @@ async fn readiness(State(s): State<Shared>) -> Response {
     }
 }
 
-fn routes(s: Shared, token: Arc<String>) -> Router {
-    Router::new()
+fn routes(s: Shared, auth: Arc<session::Auth>) -> Router {
+    let protected = Router::new()
         .route(
             "/",
             get(|| async { Html(include_str!("../assets/index.html")) }),
@@ -172,8 +130,8 @@ fn routes(s: Shared, token: Arc<String>) -> Router {
         .route("/api/last-good", get(last_good))
         .route("/report.md", get(markdown))
         .route("/health", get(readiness))
-        .with_state(s)
-        .layer(middleware::from_fn_with_state(token, auth))
+        .with_state(s);
+    session::routes(protected, auth)
 }
 
 fn save(path: &Path, view: &report::Report) -> Result<()> {
@@ -252,12 +210,14 @@ pub async fn serve(opts: Options) -> Result<()> {
             "password file must be owner-only"
         );
     }
-    let token = credentials(
-        &opts.user,
-        fs::read_to_string(&opts.password_file)?.trim_end(),
-    )?;
     let listener =
         tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, opts.port)).await?;
+    let auth = session::Auth::new(
+        &opts.user,
+        fs::read_to_string(&opts.password_file)?.trim_end(),
+        listener.local_addr()?.port(),
+        &opts.origins,
+    )?;
     let views = Shared::default();
     if opts.demo {
         let (p, s) = demo()?;
@@ -280,7 +240,7 @@ pub async fn serve(opts: Options) -> Result<()> {
         tokio::spawn(poll(opts, p, collect::Collector::new()?, views.clone()));
     }
     eprintln!("Xero Ops listening at {}", listener.local_addr()?);
-    axum::serve(listener, routes(views, token))
+    axum::serve(listener, routes(views, auth))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
@@ -289,41 +249,4 @@ pub async fn serve(opts: Options) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::Body;
-    use tower::ServiceExt;
-    #[tokio::test]
-    async fn all_endpoints_require_auth() {
-        let key = credentials("demo", &"a".repeat(44)).unwrap();
-        let app = routes(Shared::default(), key.clone());
-        for path in [
-            "/",
-            "/app.css",
-            "/app.js",
-            "/health",
-            "/api/report",
-            "/api/last-good",
-            "/report.md",
-        ] {
-            let res = app
-                .clone()
-                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(res.status(), 401);
-            assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
-        }
-        let req = Request::builder()
-            .uri("/")
-            .header(header::AUTHORIZATION, key.as_str())
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(app.oneshot(req).await.unwrap().status(), 200);
-    }
-    #[test]
-    fn short_or_ambiguous_credentials_are_rejected() {
-        assert!(credentials("alice", "short").is_err());
-        assert!(credentials("a:b", &"z".repeat(48)).is_err());
-    }
-}
+mod tests;

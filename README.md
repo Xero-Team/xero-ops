@@ -28,7 +28,9 @@ The check command returns 0 for all required groups passing, 1 for a known block
 
 ## Run the dashboard
 
-The server listens on IPv4 loopback. All routes use HTTP Basic authentication. The password file must be owner-only. Use a randomly generated secret, a dedicated service account and a trusted machine. Only use a protected channel such as an SSH tunnel, encrypted private overlay or HTTPS reverse proxy. Keep the raw HTTP listener off public interfaces.
+The dashboard has a built-in sign-in page in Chinese and English. It uses one local account with a randomly generated password in an owner-only file. The server listens on IPv4 loopback. Keep that listener private and use a dedicated HTTPS hostname or a protected tunnel for remote access.
+
+![The Xero Ops sign-in page](docs/login.png)
 
 ~~~sh
 mkdir -p secrets
@@ -36,11 +38,14 @@ mkdir -p secrets
 ./target/release/xero-ops serve --config examples/projects.toml --user ops --password-file secrets/password
 ~~~
 
-Open [the dashboard](http://127.0.0.1:9843/) and sign in with the configured username and the password from your local file. Add `--demo` to try the UI without network access. The UI includes Chinese and English, a project switcher, evidence links, and JSON and Markdown exports. A [user service template](deploy/xero-ops.service) is included for Linux.
+Open [the sign-in page](http://127.0.0.1:9843/login) in a browser with JavaScript and cookies enabled. Enter `ops` and the generated password. Add `--demo` to run offline. After signing in you can switch projects, inspect evidence, download reports or sign out from the header. Direct links such as `/#Xero-Team/zpdf` preserve the selected project through sign-in.
+
+**Upgrading from 0.1.0** keeps the username and password file. Sessions replace HTTP Basic for all browser and API access. If the address in your browser differs from the local listener, add an explicit `--origin` for that address. See [sessions and proxies](docs/configuration.md#sign-in-and-proxy-configuration) and the Linux [user service template](deploy/xero-ops.service).
 
 | Authenticated route | Output |
 |---|---|
 | `/` | Project list and expandable evidence |
+| `/api/session` | Signed-in username and seconds remaining |
 | `/api/report` | Current report, GitHub polling time and collection state |
 | `/api/last-good` | Last complete collection, including failing tests if any |
 | `/report.md` | Downloadable Markdown report |
@@ -66,4 +71,4 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 
 ## Contributing
 
-Run `cargo fmt --check`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings` and `node --check assets/app.js`. Add a passing case, a failing case and a missing-evidence case when extending a rule. Use public observations or synthetic fixtures and keep private endpoints, credentials and internal project lists outside the repository.
+Run `cargo fmt --check`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings` `node --check assets/app.js` and `node --check assets/login.js`. Add a passing case, a failing case and a missing-evidence case when extending a rule. Use public observations or synthetic fixtures and keep private endpoints, credentials and internal project lists outside the repository.
