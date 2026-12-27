@@ -492,66 +492,9 @@ impl Workspace {
     }
 }
 
-// Only one process owns the file. An acknowledged revision is visible after rename.
-pub struct Store {
-    pub board: Workspace,
-    path: Option<PathBuf>,
-    _lock: Option<File>,
-}
-impl Store {
-    pub fn open(path: Option<PathBuf>, initial: Workspace) -> Result<Self> {
-        let Some(path) = path else {
-            initial.validate()?;
-            return Ok(Self {
-                board: initial,
-                path: None,
-                _lock: None,
-            });
-        };
-        let parent = directory(&path);
-        fs::create_dir_all(parent)?;
-        let mut opts = OpenOptions::new();
-        opts.create(true).write(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let lock = opts.open(path.with_extension("ops-lock"))?;
-        lock.try_lock().context("workspace already open")?;
-        let board = if path.try_exists()? {
-            ensure!(
-                path.symlink_metadata()?.is_file() && path.metadata()?.len() <= MAX_FILE as u64,
-                "invalid workspace file"
-            );
-            serde_json::from_slice(&fs::read(&path)?).context("read workspace")?
-        } else {
-            initial
-        };
-        board.validate()?;
-        if !path.try_exists()? {
-            atomic_write(&path, &serde_json::to_vec(&board)?)?;
-        }
-        Ok(Self {
-            board,
-            path: Some(path),
-            _lock: Some(lock),
-        })
-    }
-    pub fn commit(&mut self, next: Workspace) -> Result<()> {
-        ensure!(
-            self.board.revision.checked_add(1) == Some(next.revision),
-            "revision_conflict"
-        );
-        if let Some(path) = &self.path {
-            let bytes = serde_json::to_vec(&next)?;
-            ensure!(bytes.len() <= MAX_FILE, "workspace_limit");
-            atomic_write(path, &bytes)?;
-        }
-        self.board = next;
-        Ok(())
-    }
-}
+mod store;
+pub use store::{Space, Store};
+
 fn directory(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())

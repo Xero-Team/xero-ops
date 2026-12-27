@@ -64,10 +64,16 @@ pub(crate) fn repo_name(s: &str) -> bool {
 }
 
 pub(crate) async fn json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
-    let mut response = request
+    let response = request
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("request failed or timed out"))?;
+    response_json(response).await
+}
+
+pub(crate) async fn response_json<T: DeserializeOwned>(
+    mut response: reqwest::Response,
+) -> Result<T> {
     ensure!(
         response.status().is_success(),
         "HTTP {}",

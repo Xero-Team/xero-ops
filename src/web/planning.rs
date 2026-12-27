@@ -1,12 +1,15 @@
 //! Protected planning API. An update is accepted only against the revision the editor read.
 use super::*;
-use crate::plan::{Mutation, Store, Workspace};
+use crate::plan::{Mutation, Space, Store, Workspace};
 use axum::{extract::DefaultBodyLimit, routing::post, Extension};
 
 pub(super) type Plans = Arc<RwLock<Store>>;
 
-async fn snapshot(State(plans): State<Plans>) -> Json<Workspace> {
-    Json(plans.read().await.board.clone())
+async fn snapshot(
+    State(plans): State<Plans>,
+    Extension(space): Extension<Space>,
+) -> Json<Workspace> {
+    Json(plans.read().await.read(&space))
 }
 fn problem(code: StatusCode, reason: &str) -> Response {
     (code, Json(serde_json::json!({"error":reason}))).into_response()
@@ -14,21 +17,23 @@ fn problem(code: StatusCode, reason: &str) -> Response {
 async fn mutate(
     State(plans): State<Plans>,
     Extension(actor): Extension<session::Actor>,
+    Extension(space): Extension<Space>,
     Json(edit): Json<Mutation>,
 ) -> Response {
     let result = tokio::task::spawn_blocking(move || {
         let mut db = plans.blocking_write();
-        if edit.revision != db.board.revision {
+        let board = db.read(&space);
+        if edit.revision != board.revision {
             return problem(StatusCode::CONFLICT, "revision_conflict");
         }
-        let next = match db.board.edit(edit, &actor.username) {
+        let next = match board.edit(edit, &actor.username) {
             Ok(w) => w,
             Err(e) => return problem(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()),
         };
-        if db.commit(next).is_err() {
+        if db.commit(&space, next).is_err() {
             return problem(StatusCode::SERVICE_UNAVAILABLE, "could_not_save");
         }
-        Json(db.board.clone()).into_response()
+        Json(db.read(&space)).into_response()
     })
     .await;
     result.unwrap_or_else(|_| problem(StatusCode::SERVICE_UNAVAILABLE, "could_not_save"))
@@ -43,15 +48,7 @@ pub(super) async fn refresh(
 ) {
     let mut rotation = 0usize;
     loop {
-        let mut repos = Vec::new();
-        {
-            let db = plans.read().await;
-            for p in &db.board.projects {
-                if !p.fields.archived && !p.fields.repo.is_empty() {
-                    repos.push(p.fields.repo.to_ascii_lowercase());
-                }
-            }
-        }
+        let mut repos = plans.read().await.repositories();
         repos.sort_by_key(|r| !configured.iter().any(|c| c.eq_ignore_ascii_case(r)));
 
         views
@@ -62,7 +59,11 @@ pub(super) async fn refresh(
             .retain(|key, _| repos.contains(key));
         // Keep two policy repositories warm, then rotate the other slots fairly.
         if repos.len() > 4 {
-            let pinned = configured.len().min(2);
+            let pinned = repos
+                .iter()
+                .take(2)
+                .take_while(|r| configured.iter().any(|c| c.eq_ignore_ascii_case(r)))
+                .count();
             let pool = &mut repos[pinned..];
             let n = pool.len();
             pool.rotate_left(rotation % n);
@@ -95,8 +96,11 @@ pub(super) async fn refresh(
     }
 }
 
-async fn board(State((plans, views)): State<(Plans, Shared)>) -> Response {
-    let workspace = plans.read().await.board.clone();
+async fn board(
+    State((plans, views)): State<(Plans, Shared)>,
+    Extension(space): Extension<Space>,
+) -> Response {
+    let workspace = plans.read().await.read(&space);
     let feed = views.read().await.feed.clone();
     match tokio::task::spawn_blocking(move || {
         Json(relations::Board::build(&workspace, &feed)).into_response()

@@ -1,5 +1,11 @@
 # Projects, roadmap and issue board
 
+## Choose a board
+
+With GitHub sign-in, **Personal** holds your projects. In Ops, only your account can view or edit this board. Each verified organization has a separate board where its members can work together. Choose the organization before adding a team project. A member can also add a public repository they maintain outside that organization. Personal projects never appear on the organization board automatically. The same repository can be tracked independently on different boards.
+
+The board switcher is available in Planning and Board. The editor shows the audience before you save. A link such as `/plans?space=org:Zero-kernel#project/1` keeps its board through sign-in. A personal link resolves to the recipient’s own board. The application checks board access on each request. Personal and organization boards have independent project IDs, revisions, history and task links. Release checks list the authorized organizations’ configured projects. They do not use the planning board as a filter.
+
 ## Start in the browser
 
 Use **Planning** to add a project. An optional GitHub repository supplies public metadata for the board. An optional public GitHub Markdown link can supply the default import source. A planning project lives in Ops. Adding one preserves GitHub settings and existing release rules.
@@ -43,17 +49,21 @@ Supply `--link-evidence data/github-links.json` to the service. Replace the file
 ~~~sh
 xero-ops login --server https://ops.example.org --open
 xero-ops whoami
-xero-ops project list
-xero-ops board Nilix --number 456
-xero-ops board zpdf --unlinked --json
-xero-ops plan gantt Nilix --weeks 16
+xero-ops spaces
+xero-ops --space personal project list
+xero-ops --space Zero-kernel board Nilix --number 456
+xero-ops --space Xero-Team board zpdf --unlinked --json
+xero-ops --space Zero-kernel plan gantt Nilix --weeks 16
 ~~~
 
 Enter the terminal's eight-character code only at the matching Ops site. If the browser is on a different device, omit `--open` and use the URL shown. The code expires after five minutes. The CLI stores a local session in `$XDG_CONFIG_HOME/xero-ops/cli.json` or `$HOME/.config/xero-ops/cli.json` with owner-only permissions on Unix. Use a separate `--session-file` for each server. HTTPS is required except for loopback. The terminal can also use `XERO_OPS_URL`. The terminal never needs a GitHub client secret.
 
+The CLI receives the same board access as the account that approved pairing. In GitHub mode, use `--space personal` or `--space ORG` to write. Reads default to your first authorized organization. The explicit flag overrides `XERO_OPS_SPACE`. Use `--space org:NAME` if the organization name is reserved. Upgrade the CLI before editing a multi-board server. In local mode omit this option.
+
 ## Edit projects and plans
 
 ~~~sh
+export XERO_OPS_SPACE=personal
 xero-ops project add "Demo" --summary "Prepare a beta"
 xero-ops plan add Demo "Review" --start 2027-01-04 --end 2027-01-08 --tentative
 xero-ops plan list Demo --json
@@ -66,8 +76,7 @@ xero-ops plan edit 12 --progress 50 --owner alex --tentative=false
 xero-ops plan add Demo "Beta" --start 2027-01-10 --milestone --after 12
 xero-ops plan edit 12 --status done
 xero-ops plan history
-xero-ops plan export > data/workspace-backup.json
-xero-ops logout
+xero-ops plan export > data/personal-backup.json
 ~~~
 
 On a task with a repository use `--github 42,56` to bind numbers and `--github none` to clear. Use `--after none` to remove prerequisites. The board only displays matches from the same repository. A task cannot have more than 32 prerequisites or 32 explicit GitHub numbers.
@@ -79,7 +88,7 @@ The CLI reads UTF-8 text from a regular local file, stdin (`-`) or a public GitH
 ~~~sh
 xero-ops draft examples/roadmap.md --section "Next milestone" --days 3
 xero-ops draft examples/roadmap.md --section Packages --table
-xero-ops plan import Nilix --section "Short term" --table
+xero-ops --space Zero-kernel plan import Nilix --section "Short term" --table
 ~~~
 
 Import defaults to a preview. For a repeatable import, save the exact array you reviewed, then apply it against the revision printed by the preview. The example assumes revision 7. A changed workspace requires a new preview.
@@ -103,6 +112,11 @@ An import accepts 1–64 tasks. Dependency numbers are one-based **rows of that 
 
 ## Storage and recovery
 
-The server owns a single workspace file and a sibling lock file. Only one process may write a workspace. Live servers default to `data/workspace.json`. A new file starts with the policy's GitHub repositories. Existing files retain user edits across restarts. The maximum is 128 projects, 4,000 tasks and 16 MiB on disk. Each write request is limited to 256 KiB.
+The server stores one file at `data/workspace.json` by default and holds a sibling lock for its lifetime. Run one writer. The maximum per board is 128 projects, 4,000 tasks and 16 MiB. The complete GitHub board file is limited to 128 MiB. A single mutation can contain up to 256 KiB.
 
-Keep the workspace private, including change history and notes. Back it up separately from the CI report cache. To restore, stop the service, preserve a copy of its current data, install a reviewed `plan export` file at the configured path with owner-only permissions, then restart and verify the revision. The current CLI export contains the full workspace. Protect it accordingly.
+- Back up the file before upgrading. In GitHub mode the first opening of an old single-board file saves an exact sibling copy named `workspace.json.before-spaces-<timestamp>` and splits projects by repository owner. The owner must match a configured organization. Task IDs, dependencies, activities and revision numbers are preserved. New boards start empty. Local account mode retains its original format.
+- The file stores organization and personal boards by immutable GitHub ID. Unmatched legacy projects are kept under `unassigned` without web access or background collection. Review these offline. To assign them before rollout, correct the owner or allowlist on a private copy of the original data and repeat the migration there. Verify the result before any users start editing.
+- Protect the entire file, history and backups with operating system permissions. Personal board privacy applies within Ops. Host administrators with filesystem access can read stored data. GitHub receives the owner and repository name for public issue collection. Task titles, notes and edits stay on the server.
+- `xero-ops --space personal plan export` exports only the selected board. For full disaster recovery, stop the service, preserve the current file, install a verified **full** backup with mode 0600, restart and verify board counts. To roll back to 0.2.x, restore both the previous executable and the previous single-board file. Preserve the newer library separately to reconcile any later work.
+
+Sign out with `xero-ops logout` and clear the example environment setting with `unset XERO_OPS_SPACE`.

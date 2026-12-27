@@ -90,12 +90,16 @@ function setPlans() {
   for (const p of selected())
     for (const it of Object.values(p.plans)) tasks.push([it.id, p.name + ' / ' + it.title]);
   options(taskFilter, tasks, t('按路线图条目筛选', 'Filter by roadmap task'));
-  byId('roadmap').href = '/plans' + (project.value ? '#project/' + project.value : '');
+  byId('roadmap').href = spacePath('/plans' + (project.value ? '#project/' + project.value : ''));
 }
 function render() {
   if (leaving) return;
   byId('title').textContent = t('关联看板', 'Delivery board');
-  document.title = byId('title').textContent + ' · Xero Ops';
+  document.title = [byId('title').textContent, spaceName(), 'Xero Ops'].filter(Boolean).join(' · ');
+  byId('add-project').textContent = t('新建项目', 'New project');
+  byId('add-project').href = spacePath('/plans#new-project');
+  byId('add-project').hidden = !data;
+  byId('roadmap').hidden = !data;
   byId('roadmap').textContent = t('查看甘特图 ↗', 'View Gantt ↗');
   byId('refresh').textContent = t('刷新', 'Refresh');
   byId('clear').textContent = t('重置', 'Reset');
@@ -277,7 +281,7 @@ function ticket(p, c) {
   for (const [id, why] of Object.entries(c.plans)) {
     const plan = p.plans[id],
       conn = node('a', 'connection');
-    conn.href = '/plans#task/' + id;
+    conn.href = spacePath('/plans#task/' + id);
     const line = node('span', 'plan-row');
     line.append(icon('plan'), 'Roadmap', badge(plan.status));
     conn.append(
@@ -316,6 +320,26 @@ function ticket(p, c) {
 function draw() {
   if (!data || leaving) return;
   const projects = selected();
+  const empty = data.projects.length === 0;
+  for (const el of document.querySelectorAll('#insights, .filters, #subline, #lanes, #sources, #add-project'))
+    el.hidden = empty;
+  const intro = byId('first-project');
+  intro.hidden = !empty;
+  if (empty) {
+    const create = node('a', 'btn solid', t('＋ 新建项目', '＋ New project'));
+    create.href = spacePath('/plans#new-project');
+    const title = personalBoard()
+      ? t('安排你的第一个项目', 'Plan your first project')
+      : t('一起规划第一个项目', 'Start planning together');
+    const text = personalBoard()
+      ? t('记录个人计划，或关联公开仓库来跟进 Issue 和 PR。个人计划不会同步到组织看板。', 'Make a personal plan or follow issues and pull requests from a public repository. Your plans stay on this board.')
+      : t('把成员协作的项目加到这里。关联公开仓库后，团队就能一起跟进 Issue、PR 和路线图。', 'Add a project your team works on. Link a public repository to track issues, pull requests and your roadmap together.');
+    intro.replaceChildren(scopeIcon(personalBoard()), node('h2', '', title), node('p', '', text), create);
+    byId('connection').textContent = t('已同步', 'Synced') + ' · r' + data.revision;
+    byId('time').textContent = '';
+    warn('');
+    return;
+  }
   stats(projects);
   const lanes = byId('lanes'),
     sources = byId('sources');
@@ -431,7 +455,7 @@ function openLink(p, e, card) {
       )
     : t('没有其他可关联的计划。可以新建一项。', 'No other tasks are available. Create one below.');
   const create = byId('create-linked');
-  create.href = '/plans#new/' + p.id + '/' + e.number;
+  create.href = spacePath('/plans#new/' + p.id + '/' + e.number);
   create.textContent = t('为此条目新建计划 →', 'Create a new task for this item →');
   byId('confirm').disabled = !pairs.length;
   byId('confirm').textContent = t('确认关联', 'Link task');
@@ -446,7 +470,7 @@ byId('link-form').onsubmit = async (event) => {
   writing = true;
   byId('confirm').disabled = true;
   try {
-    const current = await fetch('/api/workspace', {
+    const current = await spaceFetch('/api/workspace', {
       cache: 'no-store',
       signal: AbortSignal.timeout(14000),
     });
@@ -465,7 +489,7 @@ byId('link-form').onsubmit = async (event) => {
       throw new Error();
     const { id, project: pid, updated_at, updated_by, ...item } = it;
     item.github = [...new Set([...(item.github || []), target.number])];
-    const res = await fetch('/api/workspace', {
+    const res = await spaceFetch('/api/workspace', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ revision: w.revision, command: { op: 'update_task', id, item } }),
@@ -500,7 +524,7 @@ async function load() {
   fetching = true;
   byId('refresh').disabled = true;
   try {
-    const res = await fetch('/api/board', { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+    const res = await spaceFetch('/api/board', { cache: 'no-store', signal: AbortSignal.timeout(15000) });
     if (res.status === 401) {
       leave('expired');
       return;

@@ -21,3 +21,4 @@ cli.json
 *.ops-lock
 __pycache__/
 *.pyc
+*.before-spaces-*

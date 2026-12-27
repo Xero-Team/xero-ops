@@ -149,15 +149,15 @@ fn restart_recovers_committed_data_and_blocks_second_writer() {
     ));
     let path = dir.join("board.json");
     let w = board();
-    let mut db = Store::open(Some(path.clone()), w.clone()).unwrap();
-    assert!(Store::open(Some(path.clone()), w.clone()).is_err());
+    let mut db = Store::open(Some(path.clone()), w.clone(), None).unwrap();
+    assert!(Store::open(Some(path.clone()), w.clone(), None).is_err());
     let next = apply(&w, batch(vec![item("Roadmap", &[])])).unwrap();
-    db.commit(next.clone()).unwrap();
-    assert!(db.commit(next).is_err());
+    db.commit(&Space::Local, next.clone()).unwrap();
+    assert!(db.commit(&Space::Local, next).is_err());
     drop(db);
-    let db = Store::open(Some(path.clone()), w).unwrap();
-    assert_eq!(db.board.tasks[0].item.title, "Roadmap");
-    assert_eq!(db.board.revision, 1);
+    let db = Store::open(Some(path.clone()), w, None).unwrap();
+    assert_eq!(db.read(&Space::Local).tasks[0].item.title, "Roadmap");
+    assert_eq!(db.read(&Space::Local).revision, 1);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -217,4 +217,91 @@ fn remote_sources_are_public_github_documents_only() {
     ] {
         assert!(document::github_url(candidate).is_err());
     }
+}
+
+#[test]
+fn legacy_boards_keep_ids_dependencies_history_and_an_exact_backup() {
+    let dir = std::env::temp_dir().join(format!(
+        "xops-split-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    let path = dir.join("plans.json");
+    let source = Workspace::new(["alpha/one", "beta/two", "unrelated/three"])
+        .example("2027-02-01".parse().unwrap())
+        .unwrap();
+    let bytes = serde_json::to_vec_pretty(&source).unwrap();
+    atomic_write(&path, &bytes).unwrap();
+    let orgs = BTreeMap::from([("Alpha".into(), 41), ("Beta".into(), 42)]);
+    let open = || Store::open(Some(path.clone()), board(), Some(&orgs)).unwrap();
+    let alpha = Space::Organization(41);
+    let beta = Space::Organization(42);
+    let mine = Space::Personal(41);
+    let mut db = open();
+    assert_eq!(db.repositories(), ["alpha/one", "beta/two"]);
+    let a = db.read(&alpha);
+    let b = db.read(&beta);
+    for (w, pid, count) in [(&a, 1, 5), (&b, 2, 3)] {
+        assert_eq!(w.projects.len(), 1);
+        assert_eq!(w.projects[0].id, pid);
+        assert_eq!(w.tasks.len(), count);
+        assert!(w.tasks.iter().all(|it| it.project == pid));
+        assert_eq!(w.tasks[1].item.depends_on, [w.tasks[0].id]);
+        assert_eq!(w.changes.len(), 1);
+        assert_eq!(w.changes[0].project, pid);
+        assert_eq!(w.revision, source.revision);
+        assert_eq!(w.next_id, source.next_id);
+        w.validate().unwrap();
+    }
+    let personal = db.read(&mine);
+    assert!(personal.projects.is_empty());
+    let new_project = |name: &str| Edit::CreateProject {
+        fields: ProjectInput {
+            name: name.into(),
+            repo: "alpha/one".into(),
+            ..Default::default()
+        },
+    };
+    db.commit(&mine, apply(&personal, new_project("Personal")).unwrap())
+        .unwrap();
+    let edit_a = apply(&a, batch(vec![item("team", &[])])).unwrap();
+    db.commit(&alpha, edit_a.clone()).unwrap();
+    assert!(db.commit(&alpha, edit_a).is_err());
+    db.commit(&beta, apply(&b, new_project("Another")).unwrap())
+        .unwrap();
+    assert_eq!(db.repositories(), ["alpha/one", "beta/two"]);
+    drop(db);
+    let db = open();
+    assert_eq!(db.read(&alpha).tasks.len(), 6);
+    assert_eq!(db.read(&beta).projects.len(), 2);
+    assert_eq!(db.read(&mine).projects[0].fields.name, "Personal");
+    assert!(db.read(&Space::Personal(42)).projects.is_empty());
+    drop(db);
+    assert!(Store::open(Some(path.clone()), board(), None).is_err());
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved["boards"]["unassigned"]["projects"][0]["repo"],
+        "unrelated/three"
+    );
+    let backups: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains("before-spaces-")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read(&backups[0]).unwrap(), bytes);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            backups[0].metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

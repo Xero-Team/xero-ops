@@ -13,12 +13,15 @@ struct Settings {
     client_id: String,
     client_secret_file: PathBuf,
     origin: String,
+    #[serde(default)]
+    direct_memberships: bool,
     organizations: BTreeMap<String, u64>,
 }
 pub(super) struct GitHub {
     pub(super) base: String,
     client_id: String,
     secret: String,
+    direct_memberships: bool,
     organizations: BTreeMap<String, u64>,
     http: Client,
     flows: Mutex<VecDeque<Flow>>,
@@ -57,6 +60,17 @@ struct Org {
     login: String,
 }
 #[derive(Deserialize)]
+struct MemberAccount {
+    id: u64,
+    login: String,
+}
+#[derive(Deserialize)]
+struct DirectMembership {
+    user: MemberAccount,
+    organization: Org,
+    state: String,
+}
+#[derive(Deserialize)]
 struct Membership {
     state: String,
     organization: Org,
@@ -77,13 +91,21 @@ impl GitHub {
         );
         ensure!(
             !cfg.organizations.is_empty()
+                && (!cfg.direct_memberships || cfg.organizations.len() <= 20)
                 && cfg
                     .organizations
                     .iter()
                     .all(|(name, &id)| collect::segment(name) && id > 0)
+                && cfg
+                    .organizations
+                    .keys()
+                    .map(|s| s.to_ascii_lowercase())
+                    .collect::<HashSet<_>>()
+                    .len()
+                    == cfg.organizations.len()
                 && cfg.organizations.values().collect::<HashSet<_>>().len()
                     == cfg.organizations.len(),
-            "set unique GitHub organization IDs"
+            "set unique GitHub organization names and IDs (up to 20 for direct verification)"
         );
         let secret_path = path
             .parent()
@@ -98,6 +120,7 @@ impl GitHub {
             base: cfg.origin,
             client_id: cfg.client_id,
             secret,
+            direct_memberships: cfg.direct_memberships,
             organizations: cfg.organizations,
             http: Client::builder()
                 .user_agent(concat!("xero-ops/", env!("CARGO_PKG_VERSION")))
@@ -122,6 +145,9 @@ impl GitHub {
         format!("{base}{path}")
     }
 
+    pub(super) fn org_ids(&self) -> &BTreeMap<String, u64> {
+        &self.organizations
+    }
     fn allowed(&self, org: &Org) -> bool {
         self.organizations
             .iter()
@@ -131,6 +157,48 @@ impl GitHub {
         self.organizations
             .iter()
             .any(|(name, &id)| id == org.id || name.eq_ignore_ascii_case(&org.login))
+    }
+    async fn direct(&self, user: &User, token: &str) -> Result<Vec<String>> {
+        let mut names = Vec::new();
+        let mut inaccessible = false;
+        // Read only the signed-in person's membership of each configured org.
+        // GitHub may hide a non-membership behind a 404. No team roster is needed.
+        for (name, id) in &self.organizations {
+            let path = format!("/user/memberships/orgs/{name}");
+            let res = self
+                .http
+                .get(self.url(&path, true))
+                .header(header::ACCEPT, "application/vnd.github+json")
+                .bearer_auth(token)
+                .send()
+                .await
+                .map_err(|_| anyhow::anyhow!("membership request failed"))?;
+            if res.status() == StatusCode::NOT_FOUND {
+                continue;
+            }
+            // An installation may still be awaiting approval. An inaccessible
+            // organization cannot grant access or veto a separate, verified one.
+            if res.status() == StatusCode::FORBIDDEN {
+                inaccessible = true;
+                continue;
+            }
+            let item: DirectMembership = collect::response_json(res)
+                .await
+                .context("organization membership lookup")?;
+            if item.state == "active"
+                && item.user.id == user.id
+                && item.user.login.eq_ignore_ascii_case(&user.login)
+                && item.organization.id == *id
+                && name.eq_ignore_ascii_case(&item.organization.login)
+            {
+                names.push(name.clone());
+            }
+        }
+        ensure!(
+            !inaccessible || !names.is_empty(),
+            "membership access unavailable"
+        );
+        Ok(names)
     }
     async fn exchange(&self, code: &str, verifier: &str) -> Result<Login> {
         let grant: Grant = collect::json(
@@ -165,6 +233,29 @@ impl GitHub {
             user.id > 0 && collect::segment(&user.login),
             "unusable identity"
         );
+        let names = if self.direct_memberships {
+            self.direct(&user, &grant.access_token).await?
+        } else {
+            self.listed(&user, &grant.access_token).await?
+        };
+        if names.is_empty() {
+            return Ok(Login::NotVerified);
+        }
+        Ok(Login::Member(Actor {
+            username: user.login,
+            github_id: Some(user.id),
+            organizations: names,
+            cli: false,
+        }))
+    }
+
+    async fn listed(&self, user: &User, token: &str) -> Result<Vec<String>> {
+        let get = |path: &str| {
+            self.http
+                .get(self.url(path, true))
+                .header(header::ACCEPT, "application/vnd.github+json")
+                .bearer_auth(token)
+        };
         let mut names = Vec::new();
         let mut complete = false;
         let mut conflicting = false;
@@ -185,7 +276,7 @@ impl GitHub {
                 }
             }
             complete = rows.len() < 100;
-            if complete || !names.is_empty() {
+            if complete || names.len() == self.organizations.len() {
                 break;
             }
         }
@@ -203,7 +294,7 @@ impl GitHub {
                         names.push(org.login.clone());
                     }
                 }
-                if !names.is_empty() || orgs.len() < 100 {
+                if names.len() == self.organizations.len() || orgs.len() < 100 {
                     break;
                 }
             }
@@ -222,15 +313,7 @@ impl GitHub {
                 eprintln!("GitHub sign-in verified through public membership");
             }
         }
-        if names.is_empty() {
-            return Ok(Login::NotVerified);
-        }
-        Ok(Login::Member(Actor {
-            username: user.login,
-            github_id: Some(user.id),
-            organizations: names,
-            cli: false,
-        }))
+        Ok(names)
     }
     async fn take(&self, key: &str, grant: bool) -> Option<Flow> {
         let value = fingerprint(key.as_bytes());
@@ -266,6 +349,8 @@ pub(super) struct Start {
     next: String,
     #[serde(default)]
     view: String,
+    #[serde(default)]
+    space: String,
 }
 pub(super) async fn start(
     State(auth): State<Arc<Auth>>,
@@ -298,13 +383,7 @@ pub(super) async fn start(
         verifier,
         origin: origin.base.clone(),
         next: body.next,
-        view: match body.view.as_str() {
-            "plans" => "/plans",
-            "board" => "/board",
-            "cli" => "/cli",
-            _ => "/",
-        }
-        .to_owned(),
+        view: destination(&body.view, &body.space, &auth),
         expires: Instant::now() + TIMEOUT,
         grant: None,
     });

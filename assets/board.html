@@ -48,6 +48,7 @@
       </div>
     </header>
     <main class="wrap">
+      <div id="space-strip" hidden></div>
       <section class="heading">
         <div>
           <div class="kicker">OPERATIONS / 03</div>
@@ -55,11 +56,13 @@
           <p id="time" class="muted"></p>
         </div>
         <div class="actions">
+          <a class="btn" id="add-project" href="/plans#new-project">新建项目</a>
           <a class="btn" id="roadmap" href="/plans">查看甘特图 ↗</a>
           <button type="button" class="btn solid" id="refresh">刷新</button>
         </div>
       </section>
       <div id="warning" role="status" hidden></div>
+      <section id="first-project" hidden></section>
       <section id="insights" aria-label="GitHub overview"></section>
       <div class="filters">
         <select id="project"></select
@@ -71,7 +74,7 @@
       <div id="subline"><span id="found" role="status"></span><span id="origin"></span></div>
       <div id="lanes"></div>
       <section id="sources"></section>
-      <footer><span>Xero Ops / v0.2.1</span><span id="footer"></span></footer>
+      <footer><span>Xero Ops / v0.3.0</span><span id="footer"></span></footer>
     </main>
     <dialog id="link-sheet" aria-labelledby="link-title">
       <form id="link-form">
@@ -79,6 +82,7 @@
           <h2 id="link-title">关联计划</h2>
           <button type="button" id="close">×</button>
         </div>
+        <div id="space-caption" hidden></div>
         <div id="fields">
           <p id="subject"></p>
           <label

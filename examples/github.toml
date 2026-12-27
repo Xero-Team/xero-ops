@@ -4,6 +4,10 @@ client_id = "Iv1EXAMPLECLIENTID"
 client_secret_file = "github-client-secret"
 origin = "https://ops.example.org"
 
+# Enable after approving Organization permissions > Members > Read-only
+# on every listed GitHub App installation. Set false for legacy list mode.
+direct_memberships = true
+
 # Replace these example names and IDs with the organizations allowed to sign in.
 [organizations]
 example-one = 101

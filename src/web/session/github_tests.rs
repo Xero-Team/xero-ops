@@ -44,6 +44,9 @@ async fn profile(headers: HeaderMap) -> Json<Value> {
         "Bearer team" => "Organization",
         _ => "User",
     };
+    if headers[header::AUTHORIZATION] == "Bearer second" {
+        return Json(json!({"id":12,"login":"teammate","type":kind}));
+    }
     Json(json!({"id":11,"login":"tester","type":kind}))
 }
 async fn public_memberships(
@@ -80,10 +83,43 @@ async fn recheck(headers: HeaderMap) -> Response {
     };
     Json(json!({"id":id,"login":login,"type":kind})).into_response()
 }
+async fn direct_membership(
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
+    let code = headers[header::AUTHORIZATION].to_str().unwrap();
+    let alpha = name == "Alpha";
+    let id = if alpha { 41 } else { 42 };
+    let (uid, login) = match code {
+        "Bearer second" => (12, "teammate"),
+        "Bearer different" => (19, "tester"),
+        _ => (11, "tester"),
+    };
+    let state = match code {
+        "Bearer alpha" | "Bearer second" if alpha => "active",
+        "Bearer beta" if !alpha => "active",
+        "Bearer both" | "Bearer different" | "Bearer wrong-org" => "active",
+        "Bearer invited" => "pending",
+        "Bearer partial" if alpha => "active",
+        "Bearer partial" | "Bearer unavailable" => return StatusCode::FORBIDDEN.into_response(),
+        "Bearer transient" => return StatusCode::BAD_GATEWAY.into_response(),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let org_id = if code == "Bearer wrong-org" { 77 } else { id };
+    Json(
+        json!({"state":state, "organization":{"login": name.to_uppercase(),"id":org_id},
+         "user":{"id":uid,"login":login}}),
+    )
+    .into_response()
+}
 async fn mock() -> (Router, tokio::task::JoinHandle<()>) {
+    mock_with(false).await
+}
+async fn mock_with(direct: bool) -> (Router, tokio::task::JoinHandle<()>) {
     let api = Router::new()
         .route("/login/oauth/access_token", post(exchange))
         .route("/user", get(profile))
+        .route("/user/memberships/orgs/:name", get(direct_membership))
         .route("/users/tester/orgs", get(public_memberships))
         .route("/users/tester", get(recheck))
         .route("/user/memberships/orgs", get(memberships));
@@ -93,16 +129,30 @@ async fn mock() -> (Router, tokio::task::JoinHandle<()>) {
     let dir = std::env::temp_dir().join(format!("xero-test-{}", random().unwrap()));
     std::fs::create_dir(&dir).unwrap();
     crate::plan::atomic_write(&dir.join("client"), &[b'x'; 40]).unwrap();
-    std::fs::write(dir.join("github.toml"),format!("client_id=\"client\"\norigin=\"{SITE}\"\nclient_secret_file=\"client\"\n[organizations]\nAlpha=41\nBeta=42\n")).unwrap();
+    std::fs::write(dir.join("github.toml"),format!("direct_memberships={direct}\nclient_id=\"client\"\norigin=\"{SITE}\"\nclient_secret_file=\"client\"\n[organizations]\nAlpha=41\nBeta=42\n")).unwrap();
     assert!(Auth::github(&dir.join("github.toml"), 9843, &[]).is_err());
     let mut gh = github::GitHub::new(&dir.join("github.toml")).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
     gh.mock = Some(base);
     let auth = Auth::build(None, Some(gh), 9843, &[SITE.into()]).unwrap();
+    let (policy, records) = demo().unwrap();
+    let mut report = report::Report::new(&policy, &records, true);
+    let names = ["Alpha/first", "Beta/second"];
+    for (project, name) in report.projects.iter_mut().zip(names) {
+        project.name = name.into();
+        project.groups.clear();
+    }
+    let views = Views {
+        current: Some(report.clone()),
+        previous: Some(report),
+        ..Default::default()
+    };
+    let store = plan::Store::open(None, plan::Workspace::new(names), auth.org_ids()).unwrap();
     (
-        routes(
-            Router::new().route("/board", get(|| async { "demo" })),
+        crate::web::routes(
+            Arc::new(RwLock::new(views)),
             auth,
+            Arc::new(RwLock::new(store)),
         ),
         task,
     )
@@ -123,7 +173,7 @@ async fn send(app: &Router, b: Builder, payload: &str) -> Response {
         .unwrap()
 }
 async fn body(r: Response) -> Value {
-    serde_json::from_slice(&to_bytes(r.into_body(), 4096).await.unwrap()).unwrap()
+    serde_json::from_slice(&to_bytes(r.into_body(), 65536).await.unwrap()).unwrap()
 }
 fn cookie(r: &Response) -> String {
     r.headers()[header::SET_COOKIE]
@@ -294,6 +344,201 @@ async fn private_return_is_one_use_and_bound_to_the_original_browser() {
             finish().await.headers()[header::LOCATION],
             "/login?error=invalid"
         );
+    }
+    job.abort();
+}
+
+async fn direct_login(app: &Router, code: &str) -> Response {
+    let (state, bind) = begin(app, SITE).await;
+    let path = format!("/auth/github/callback?state={state}&code={code}");
+    send(app, target(&path, SITE).header(header::COOKIE, bind), "").await
+}
+
+#[tokio::test]
+async fn private_members_use_their_own_membership_and_only_active_organizations() {
+    let (app, job) = mock_with(true).await;
+    for (code, orgs) in [
+        ("alpha", json!(["Alpha"])),
+        ("beta", json!(["Beta"])),
+        ("partial", json!(["Alpha"])),
+        ("both", json!(["Alpha", "Beta"])),
+    ] {
+        let result = direct_login(&app, code).await;
+        assert_eq!(result.headers()[header::LOCATION], "/board#project/1");
+        let actor = body(
+            send(
+                &app,
+                target("/api/session", SITE).header(header::COOKIE, cookie(&result)),
+                "",
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(actor["organizations"], orgs);
+        let choices = actor["spaces"].as_array().unwrap();
+        assert_eq!(choices.len(), orgs.as_array().unwrap().len() + 1);
+        assert_eq!(choices.last().unwrap()["key"], "personal");
+        assert_eq!(choices.last().unwrap()["binding"], "user-11");
+    }
+    for (code, reason) in [
+        ("outsider", "membership"),
+        ("invited", "membership"),
+        ("wrong-org", "membership"),
+        ("different", "membership"),
+        ("unavailable", "unavailable"),
+        ("transient", "unavailable"),
+        ("bot", "personal"),
+        ("team", "personal"),
+    ] {
+        let result = direct_login(&app, code).await;
+        assert_eq!(
+            result.headers()[header::LOCATION],
+            format!("/login?error={reason}")
+        );
+        assert_eq!(cookie(&result), "__Host-xero_login=");
+    }
+    job.abort();
+}
+
+#[tokio::test]
+async fn board_selection_survives_login_and_is_checked_for_every_read_and_write() {
+    let (app, job) = mock_with(true).await;
+    let guest = send(&app, target("/plans?space=org%3ABeta", SITE), "").await;
+    assert_eq!(
+        guest.headers()[header::LOCATION],
+        "/login?view=plans&space=org:Beta"
+    );
+    let start = send(
+        &app,
+        post_at("/auth/github/start", SITE),
+        r#"{"view":"plans","next":"project/2","space":"org:Beta"}"#,
+    )
+    .await;
+    let binding = cookie(&start);
+    let url = Url::parse(body(start).await["url"].as_str().unwrap()).unwrap();
+    let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1;
+    let callback = format!("/auth/github/callback?state={state}&code=both");
+    let signed = send(
+        &app,
+        target(&callback, SITE).header(header::COOKIE, binding),
+        "",
+    )
+    .await;
+    assert_eq!(
+        signed.headers()[header::LOCATION],
+        "/plans?space=org:Beta#project/2"
+    );
+    let both = cookie(&signed);
+    let teammate = cookie(&direct_login(&app, "second").await);
+    let mine = "/api/workspace?space=personal";
+    let one = "/api/workspace?space=org:alpha";
+    let two = "/api/workspace?space=org:Beta";
+    let get_as = |path: &str, user: &str| target(path, SITE).header(header::COOKIE, user);
+    let post_as = |path: &str, user: &str| post_at(path, SITE).header(header::COOKIE, user);
+    for path in [
+        two,
+        "/api/board?space=org:Beta",
+        "/api/workspace?space=user-11",
+        "/api/workspace?space=local",
+        "/api/workspace?space=org:Pending",
+    ] {
+        assert_eq!(send(&app, get_as(path, &teammate), "").await.status(), 403);
+    }
+    assert_eq!(
+        send(
+            &app,
+            get_as("/api/workspace?space=personal&space=org:Alpha", &both),
+            ""
+        )
+        .await
+        .status(),
+        400
+    );
+    assert_eq!(
+        send(&app, get_as("/api/board?space=personal&user=12", &both), "")
+            .await
+            .status(),
+        400
+    );
+    let write = |name: &str| {
+        json!({"revision":0,"command":{"op":"create_project","fields":{"name":name}}}).to_string()
+    };
+    let personal = write("Private draft");
+    assert_eq!(
+        send(&app, post_as(mine, &both), &personal).await.status(),
+        428
+    );
+    assert_eq!(
+        send(
+            &app,
+            post_as(two, &teammate).header(spaces::HEADER, "user-12.org-42"),
+            &personal
+        )
+        .await
+        .status(),
+        403
+    );
+    for (path, who, key) in [
+        (mine, &teammate, "user-11"),
+        (one, &both, "user-11"),
+        (two, &both, "user-11.org-41"),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                post_as(path, who).header(spaces::HEADER, key),
+                &personal
+            )
+            .await
+            .status(),
+            409
+        );
+    }
+    let post_mine = || {
+        send(
+            &app,
+            post_as(mine, &both).header(spaces::HEADER, "user-11"),
+            &personal,
+        )
+    };
+    let result = post_mine().await;
+    assert_eq!(result.status(), 200);
+    assert_eq!(result.headers()[spaces::HEADER], "user-11");
+    let own = body(result).await;
+    assert_eq!(own["projects"][0]["name"], "Private draft");
+    assert_eq!(own["changes"][0]["actor"], "tester");
+    assert_eq!(post_mine().await.status(), 409);
+    let shared = send(
+        &app,
+        post_as(one, &both).header(spaces::HEADER, "user-11.org-41"),
+        &write("Team project"),
+    )
+    .await;
+    assert_eq!(shared.status(), 200);
+    let team = body(send(&app, get_as(one, &teammate), "").await).await;
+    assert_eq!(team["projects"][1]["name"], "Team project");
+    assert_eq!(team["revision"], 1);
+    assert!(!team.to_string().contains("Private draft"));
+    let other = body(send(&app, get_as(two, &both), "").await).await;
+    assert_eq!(other["revision"], 0);
+    assert_eq!(other["projects"][0]["repo"], "Beta/second");
+    for path in [mine, "/api/board?space=personal"] {
+        let theirs = body(send(&app, get_as(path, &teammate), "").await).await;
+        assert_eq!(theirs["projects"], json!([]));
+        assert!(!theirs.to_string().contains("Private draft"));
+        let my_board = body(send(&app, get_as(path, &both), "").await).await;
+        assert_eq!(my_board["projects"][0]["name"], "Private draft");
+    }
+    for path in ["/api/report", "/api/last-good", "/report.md"] {
+        let response = send(&app, get_as(path, &teammate), "").await;
+        let text = String::from_utf8(
+            to_bytes(response.into_body(), 65536)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(text.contains("Alpha/first") && !text.contains("Beta/second"));
     }
     job.abort();
 }

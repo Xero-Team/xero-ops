@@ -19,6 +19,9 @@ pub struct Connection {
     /// Owner-only Xero Ops session file
     #[arg(long, global = true)]
     session_file: Option<PathBuf>,
+    /// Select a board by organization login or use personal (XERO_OPS_SPACE)
+    #[arg(long, global = true)]
+    space: Option<String>,
     /// Return machine-readable results
     #[arg(long, global = true)]
     pub json: bool,
@@ -32,6 +35,8 @@ pub enum Commands {
     },
     /// Print your current identity and session lifetime
     Whoami,
+    /// List your available personal and organization boards
+    Spaces,
     /// Revoke this terminal session
     Logout,
     /// Show GitHub issues, related PRs and roadmap statuses
@@ -464,6 +469,24 @@ pub async fn run(command: Commands, opt: Connection) -> Result<()> {
             return Ok(());
         }
         Commands::Whoami => return print_json(&api.whoami().await?),
+        Commands::Spaces => {
+            let identity = api.whoami().await?;
+            let spaces = identity["spaces"]
+                .as_array()
+                .context("server does not support separate boards")?;
+            if machine {
+                return print_json(&spaces);
+            }
+            for s in spaces {
+                println!(
+                    "{}  {}  {}",
+                    s["key"].as_str().unwrap_or(""),
+                    s["kind"].as_str().unwrap_or(""),
+                    s["name"].as_str().unwrap_or("")
+                );
+            }
+            return Ok(());
+        }
         Commands::Logout => return api.logout().await,
         other => other,
     };

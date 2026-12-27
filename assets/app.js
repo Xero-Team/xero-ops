@@ -67,6 +67,10 @@ function render() {
   }
   const board=byId('board'), head=node('div','body-head');
   board.replaceChildren();
+  if (!active) {
+    board.append(node('div','body-head',t('你的组织暂时没有发布验收项目。','No release checks for your organizations yet.')));
+    return;
+  }
   const repoURL='https://github.com/'+active.name;
   const title=node('h2');
   if (active.name.includes('/')) title.append(link(active.name+' ↗',repoURL));
@@ -75,6 +79,13 @@ function render() {
     active.groups.some(g=>g.checks.some(c=>c.detail==='No release candidate selected'))?
     t('候选版本未指定','No release candidate selected'):active.head?t('跟踪主分支','Tracking main'):t('服务检查','Service checks');
   head.append(title,node('span','muted',candidate));
+  const owner = active.name.split('/')[0].toLowerCase();
+  const org = memberSession?.spaces.find(s => s.kind === 'organization' && s.name.toLowerCase() === owner);
+  if (org) {
+    const go = node('a', 'link', org.name + t(' 组织看板 →',' board →'));
+    go.href = spacePath('/board', org);
+    head.append(go);
+  }
   board.append(head);
   for (const g of active.groups) {
     const bar=node('div','group-head');
@@ -116,6 +127,8 @@ async function load() {
     }
     if (!res.ok) throw new Error();
     const next=await res.json();
+    if (leaving) return;
+    await spaceReady;
     if (leaving) return;
     data=next;
     render();

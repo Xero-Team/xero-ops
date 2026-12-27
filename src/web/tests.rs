@@ -42,6 +42,7 @@ fn dashboard() -> Router {
             plan::Store::open(
                 None,
                 plan::Workspace::new(["Zero-kernel/Nilix", "Xero-Team/zpdf"]),
+                None,
             )
             .unwrap(),
         )),

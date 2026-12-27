@@ -22,6 +22,8 @@ pub(super) struct Api {
     base: String,
     path: PathBuf,
     cookie: Option<String>,
+    space: Option<String>,
+    binding: std::sync::OnceLock<String>,
 }
 
 fn origin(value: &str) -> Result<String> {
@@ -105,7 +107,19 @@ impl Api {
             login || saved.is_some(),
             "sign in first with xero-ops login --server {base}"
         );
+        let space = opt
+            .space
+            .or_else(|| env::var("XERO_OPS_SPACE").ok())
+            .map(|name| {
+                if matches!(name.as_str(), "local" | "personal") || name.starts_with("org:") {
+                    name
+                } else {
+                    format!("org:{name}")
+                }
+            });
         Ok(Self {
+            space,
+            binding: std::sync::OnceLock::new(),
             http: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(20))
@@ -126,6 +140,15 @@ impl Api {
         } else {
             self.http.get(url)
         };
+        let scoped = matches!(path, "/api/board" | "/api/workspace");
+        if scoped {
+            if let Some(space) = &self.space {
+                req = req.query(&[("space", space)]);
+            }
+            if let Some(binding) = self.binding.get() {
+                req = req.header("x-xero-space", binding);
+            }
+        }
         if let Some(cookie) = &self.cookie {
             let mut h = header::HeaderValue::from_str(cookie).context("invalid session")?;
             h.set_sensitive(true);
@@ -136,6 +159,20 @@ impl Api {
             .await
             .map_err(|_| anyhow::anyhow!("cannot reach Xero Ops at {}", self.base))?;
         if response.status().is_success() {
+            if scoped {
+                if let Some(binding) = response.headers().get("x-xero-space") {
+                    let value = binding.to_str()?;
+                    ensure!(
+                        self.binding.get_or_init(|| value.to_owned()) == value,
+                        "workspace changed"
+                    );
+                } else {
+                    ensure!(
+                        self.space.is_none() && self.binding.get().is_none(),
+                        "server does not support separate boards"
+                    );
+                }
+            }
             return Ok(response);
         }
         let status = response.status();
@@ -223,6 +260,9 @@ impl Api {
         Ok(board)
     }
     pub(super) async fn save(&self, change: Mutation) -> Result<Workspace> {
+        if self.space.is_none() && self.binding.get().is_some_and(|b| b != "local") {
+            bail!("choose --space personal or --space ORG before editing. List boards with xero-ops spaces");
+        }
         let body = serde_json::to_value(change)?;
         ensure!(
             serde_json::to_vec(&body)?.len() <= 256 * 1024,

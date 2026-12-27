@@ -91,6 +91,7 @@ el('submit').onclick = async () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         view: query.get('view') || '',
+        space: query.get('space') || '',
         next: /^[a-zA-Z0-9._/-]{0,320}$/.test(next) ? next : '',
       }),
       signal: AbortSignal.timeout(12000),

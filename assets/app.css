@@ -86,3 +86,4 @@ footer{padding:22px 0 40px;gap:10px;font-size:.77rem;color:var(--muted)}
 
 @media(min-width:701px) and (max-width:880px){#connection{font-size:0}#connection:before{vertical-align:middle;margin:0}}
 @media(max-width:700px){.workspace-tabs{gap:0;justify-content:space-between}}
+.body-head .link{font-size:.84rem;font-weight:560;overflow-wrap:anywhere}

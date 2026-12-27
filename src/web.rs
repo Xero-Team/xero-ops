@@ -5,10 +5,11 @@ use axum::{
     http::{header, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::get,
-    Json, Router,
+    Extension, Json, Router,
 };
 mod planning;
 mod session;
+mod spaces;
 use std::{path::Path, sync::Arc, time::Duration as Delay};
 use tokio::sync::RwLock;
 
@@ -63,11 +64,16 @@ struct Views {
 }
 type Shared = Arc<RwLock<Views>>;
 
-async fn json_view(State(s): State<Shared>) -> Response {
+async fn json_view(
+    State(s): State<Shared>,
+    Extension(actor): Extension<session::Actor>,
+) -> Response {
     let d = s.read().await;
     match &d.current {
-        Some(view) => Json(serde_json::json!({"report":view,"github_at":d.github_at,
-            "last_good":d.previous.as_ref().map(|x|x.as_of),"refresh_failed":d.error}))
+        Some(view) => Json(
+            serde_json::json!({"report":spaces::report_for(&actor,view),"github_at":d.github_at,
+            "last_good":d.previous.as_ref().map(|x|x.as_of),"refresh_failed":d.error}),
+        )
         .into_response(),
         None => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -76,15 +82,21 @@ async fn json_view(State(s): State<Shared>) -> Response {
             .into_response(),
     }
 }
-async fn last_good(State(s): State<Shared>) -> Response {
+async fn last_good(
+    State(s): State<Shared>,
+    Extension(actor): Extension<session::Actor>,
+) -> Response {
     let d = s.read().await;
     if let Some(view) = &d.previous {
-        Json(view).into_response()
+        Json(spaces::report_for(&actor, view)).into_response()
     } else {
         StatusCode::NOT_FOUND.into_response()
     }
 }
-async fn markdown(State(s): State<Shared>) -> Response {
+async fn markdown(
+    State(s): State<Shared>,
+    Extension(actor): Extension<session::Actor>,
+) -> Response {
     let d = s.read().await;
     if let Some(view) = &d.current {
         let note = if d.error {
@@ -104,7 +116,10 @@ async fn markdown(State(s): State<Shared>) -> Response {
                     "attachment; filename=\"xero-ops.md\"",
                 ),
             ],
-            format!("{note}{github}{}", view.markdown()),
+            format!(
+                "{note}{github}{}",
+                spaces::report_for(&actor, view).markdown()
+            ),
         )
             .into_response()
     } else {
@@ -277,7 +292,11 @@ pub async fn serve(opts: Options) -> Result<()> {
             "choose separate files for planning, configuration and CI cache"
         );
     }
-    let plans = Arc::new(RwLock::new(plan::Store::open(path, initial)?));
+    let plans = Arc::new(RwLock::new(plan::Store::open(
+        path,
+        initial,
+        auth.org_ids(),
+    )?));
     if offline.is_some() {
         views.write().await.feed = relations::Feed::demo();
     } else if !opts.no_board_sync {

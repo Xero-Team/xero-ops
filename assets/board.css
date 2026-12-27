@@ -429,3 +429,32 @@ a.issue-title:hover,
     gap: 5px;
   }
 }
+
+#first-project {
+  padding: clamp(36px, 7vw, 92px) 20px;
+  background: white;
+  border: 1px solid var(--bd);
+  border-radius: 14px;
+  text-align: center;
+}
+#first-project svg {
+  width: 52px;
+  height: 52px;
+  color: #256649;
+  padding: 13px;
+  border-radius: 17px;
+  background: #e9f6ec;
+  margin-bottom: 16px;
+}
+#first-project p {
+  color: var(--muted);
+  font-size: 0.92rem;
+  line-height: 1.8;
+  max-width: 32em;
+  margin: 12px auto 23px;
+  text-wrap: pretty;
+}
+#first-project a {
+  display: inline-flex;
+  padding: 11px 18px;
+}

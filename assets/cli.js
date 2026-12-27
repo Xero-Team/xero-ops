@@ -25,8 +25,8 @@ function render() {
   el('hint').textContent = user ? t('当前账号 ', 'Signed in as ') + user : '';
   el('code-label').textContent = t('终端配对码', 'Pairing code');
   el('pair-warn').textContent = t(
-    '只输入你刚在自己终端生成的配对码。授权后，该终端可以查看报告并编辑计划。',
-    'Only enter the code you generated in your own terminal. It will be able to read reports and edit plans.',
+    '只输入你刚在自己终端生成的配对码。授权后，该终端可访问你的个人看板及所属组织看板。',
+    'Only enter the code you generated in your own terminal. It will have access to your personal and organization boards.',
   );
   el('submit').textContent = t('授权这台终端', 'Authorize this terminal');
   el('submit').setAttribute('aria-busy', String(busy));
@@ -41,8 +41,8 @@ function render() {
   el('pair').hidden = done;
   el('notice').hidden = !done;
   el('notice').textContent = t(
-    '返回终端继续操作。此页面可以关闭。',
-    'Return to your terminal. You can close this page.',
+    '返回终端运行 xero-ops spaces 查看可用看板。',
+    'Run xero-ops spaces in your terminal to see available boards.',
   );
   el('back').textContent = t('返回项目规划', 'Go to planning');
 }

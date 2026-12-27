@@ -72,7 +72,7 @@ function setText(id, cn, en) {
 function render() {
   if (leaving) return;
   setText('title', '项目规划', 'Project planning');
-  document.title = byId('title').textContent + ' · Xero Ops';
+  document.title = [byId('title').textContent, spaceName(), 'Xero Ops'].filter(Boolean).join(' · ');
   setText('new-project', '新建项目', 'New project');
   setText('new-task', '＋ 新建计划', '＋ New task');
   setText('history', '变更记录', 'History');
@@ -88,8 +88,8 @@ function render() {
   search.placeholder = t('搜索计划、负责人或 #编号', 'Task, owner or #number');
   search.setAttribute('aria-label', search.placeholder);
   byId('footer').textContent = t(
-    '共享工作区 · 建议日期待维护者确认',
-    'Shared workspace · Suggested dates await confirmation',
+    '建议日期可在编辑计划时确认',
+    'Confirm suggested dates in the task editor',
   );
   [...byId('zoom').children].forEach(
     (b, i) =>
@@ -832,7 +832,7 @@ function openTask(it, projectId, delta = 0, reference = null) {
       refHint.append(
         link(
           t('查看关联看板 ↗', 'Open board ↗'),
-          it ? '/board#task/' + it.id : '/board#project/' + p.id,
+          spacePath(it ? '/board#task/' + it.id : '/board#project/' + p.id),
         ),
       );
     } else
@@ -950,7 +950,7 @@ async function submit(command) {
       b.disabled = true;
     });
   try {
-    const response = await fetch('/api/workspace', {
+    const response = await spaceFetch('/api/workspace', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ revision: board.revision, command }),
@@ -1007,6 +1007,10 @@ function deepLink() {
   const [key, id, number] = location.hash.slice(1).split('/');
   const item = taskIndex.get(Number(id)),
     project = projectById(id);
+  if (key === 'new-project') {
+    openProject();
+    return;
+  }
   if (key === 'task' && item) {
     if (item.project !== currentProject()?.id) projectFilter.value = item.project;
     if (day(item.start) < anchor || day(item.start) >= anchor + Number(scale))
@@ -1024,7 +1028,7 @@ function deepLink() {
       url: 'https://github.com/' + project.repo + '/issues/' + number,
     });
     const titleField = byId('edit-title');
-    fetch('/api/board', { cache: 'no-store', signal: AbortSignal.timeout(10000) })
+    spaceFetch('/api/board', { cache: 'no-store', signal: AbortSignal.timeout(10000) })
       .then(async (result) => {
         if (!result.ok) return;
         const data = await result.json(),
@@ -1045,7 +1049,7 @@ async function load() {
   reading = true;
   byId('refresh').disabled = true;
   try {
-    const res = await fetch('/api/workspace', { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+    const res = await spaceFetch('/api/workspace', { cache: 'no-store', signal: AbortSignal.timeout(15000) });
     if (res.status === 401) {
       leave('expired');
       return;
@@ -1079,7 +1083,8 @@ panel.oncancel = (e) => {
   if (pending) e.preventDefault();
 };
 panel.onclose = () => {
-  if (/^#(task|new)\//.test(location.hash)) history.replaceState(null, '', '/plans');
+  if (/^#(task\/|new\/|new-project$)/.test(location.hash))
+    history.replaceState(null, '', spacePath('/plans'));
 };
 byId('history').onclick = activity;
 byId('new-project').onclick = () => openProject();

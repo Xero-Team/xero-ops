@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Xero-Team/xero-ops/actions/workflows/ci.yml/badge.svg)](https://github.com/Xero-Team/xero-ops/actions/workflows/ci.yml) · [MIT](LICENSE) · [中文指南](docs/zh-CN.md) · [Configuration](docs/configuration.md)
 
-Xero Ops is a self-hosted workspace for open-source maintainers. Plan a release on a Gantt chart, connect the roadmap to issues and pull requests, then verify the exact candidate commit. The browser and CLI edit the same versioned plan. GitHub access is read-only.
+Xero Ops is a self-hosted workspace for open-source maintainers. Plan a release on a Gantt chart, connect the roadmap to issues and pull requests, then verify the exact candidate commit. Each member gets a personal board and a shared board for each allowed organization. The browser and CLI edit the same versioned plans. GitHub access is read-only.
 
 ![Project timeline with simulated tasks](docs/planning.png)
 
@@ -37,7 +37,7 @@ The check command returns 0 for all required groups passing, 1 for a known block
 
 ## Run the dashboard
 
-Use [GitHub App authentication](docs/github.md) for a shared workspace restricted to named organizations. Each signed-in member can read reports and edit all projects. For a local trial, the following example uses a single account and a long random password. Choose one sign-in provider per process.
+Use [GitHub App authentication](docs/github.md) for organization access. Select **Personal** for your own projects or an organization to collaborate with its active members. Release reports show projects owned by your authorized organizations. For a local trial, the following example uses a single account and a long random password. Choose one sign-in provider per process.
 
 The server listens on IPv4 loopback. Keep that listener private and use a dedicated HTTPS hostname or a protected tunnel for remote access.
 
@@ -64,15 +64,17 @@ xero-ops plan import "Example plan" examples/roadmap.md --section "Next mileston
 
 Review the preview and repeat the last command with `--apply` to commit the batch. See [full CLI examples](docs/planning.md).
 
+**Upgrading to 0.3** with GitHub sign-in splits the old workspace by configured repository owner at startup. Back up the file first and review [migration and recovery](docs/planning.md#storage-and-recovery). Upgrade the CLI too. Use `xero-ops spaces` to list your boards and add `--space personal` or `--space ORG` when editing. For private memberships enable the App’s organization **Members** read permission on each installation and set `direct_memberships = true` in the GitHub configuration.
+
 **Upgrading from 0.1.x** preserves local login when using the same password file. The live workspace defaults to `data/workspace.json`. Back up that file and the release policy separately. Check proxy limits before importing documents. If the address in your browser differs from the local listener, add an explicit `--origin` for that address. See [sessions and proxies](docs/configuration.md#sign-in-and-proxy-configuration) and the Linux [user service template](deploy/xero-ops.service).
 
 | Authenticated route | Output |
 |---|---|
 | `/` | Project list and expandable evidence |
 | `/plans`, `/board`, `/cli` | Planning, GitHub relationships and CLI pairing |
-| `/api/workspace` | GET the workspace or POST a revisioned edit |
+| `/api/workspace` | GET one board or POST a revisioned edit with the matching board binding |
 | `/api/board` | GitHub status and roadmap links with collection timestamps |
-| `/api/session` | Signed-in username and seconds remaining |
+| `/api/session` | Current identity, available boards and seconds remaining |
 | `/api/report` | Current report, GitHub polling time and collection state |
 | `/api/last-good` | Last complete collection, including failing tests if any |
 | `/report.md` | Downloadable Markdown report |

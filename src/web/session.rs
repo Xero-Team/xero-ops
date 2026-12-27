@@ -269,6 +269,9 @@ impl Auth {
             pairs: Mutex::default(),
         }))
     }
+    pub(super) fn org_ids(&self) -> Option<&BTreeMap<String, u64>> {
+        self.github.as_ref().map(|gh| gh.org_ids())
+    }
     fn lifetime(&self) -> Delay {
         if self.github.is_some() {
             Delay::from_secs(3600)
@@ -367,8 +370,30 @@ async fn require_session(
             .await
             .lookup(&origin, origin.read(req.headers()), Instant::now());
     if let Some((actor, _)) = remaining {
+        let mut binding = None;
+        if matches!(req.uri().path(), "/api/board" | "/api/workspace") {
+            let selected = match spaces::select(
+                &actor,
+                auth.org_ids(),
+                req.uri(),
+                req.headers(),
+                req.method() == Method::POST,
+            ) {
+                Ok(item) => item,
+                Err((code, reason)) => return error(code, reason),
+            };
+            binding = Some(selected.binding);
+            req.extensions_mut().insert(selected.space);
+        }
         req.extensions_mut().insert(actor);
-        next.run(req).await
+        let mut response = next.run(req).await;
+        if let Some(binding) = binding {
+            response.headers_mut().insert(
+                spaces::HEADER,
+                HeaderValue::from_str(&binding).expect("numeric board identifier"),
+            );
+        }
+        response
     } else if matches!(req.uri().path(), "/" | "/plans" | "/board" | "/cli") {
         let target = match req.uri().path() {
             "/plans" => "/login?view=plans",
@@ -376,6 +401,11 @@ async fn require_session(
             "/cli" => "/login?view=cli",
             _ => "/login",
         };
+        if matches!(req.uri().path(), "/plans" | "/board") {
+            if let Some(key) = spaces::login_query(req.uri(), auth.org_ids()) {
+                return Redirect::to(&format!("{target}&space={key}")).into_response();
+            }
+        }
         Redirect::to(target).into_response()
     } else {
         error(StatusCode::UNAUTHORIZED, "sign_in_required")
@@ -450,7 +480,7 @@ async fn current(
         .lookup(&origin, origin.read(&headers), Instant::now());
     if let Some((actor, left)) = info {
         Json(serde_json::json!({"username":actor.username,"github_id":actor.github_id,"organizations":actor.organizations,
-            "cli":actor.cli,"expires_in":left.as_secs()})).into_response()
+            "cli":actor.cli,"expires_in":left.as_secs(),"spaces":spaces::available(&actor,auth.org_ids())})).into_response()
     } else {
         error(StatusCode::UNAUTHORIZED, "sign_in_required")
     }
@@ -458,6 +488,19 @@ async fn current(
 #[derive(Deserialize)]
 struct PageQuery {
     view: Option<String>,
+    space: Option<String>,
+}
+fn destination(view: &str, selector: &str, auth: &Auth) -> String {
+    let base = match view {
+        "plans" => "/plans",
+        "board" => "/board",
+        "cli" => return "/cli".into(),
+        _ => return "/".into(),
+    };
+    match spaces::login_key(selector, auth.org_ids()) {
+        Some(key) => format!("{base}?space={key}"),
+        None => base.to_owned(),
+    }
 }
 async fn page(
     axum::extract::Query(query): axum::extract::Query<PageQuery>,
@@ -472,12 +515,11 @@ async fn page(
         .remaining(&origin, origin.read(&headers), Instant::now())
         .is_some()
     {
-        Redirect::to(match query.view.as_deref() {
-            Some("plans") => "/plans",
-            Some("board") => "/board",
-            Some("cli") => "/cli",
-            _ => "/",
-        })
+        Redirect::to(&destination(
+            query.view.as_deref().unwrap_or_default(),
+            query.space.as_deref().unwrap_or_default(),
+            &auth,
+        ))
         .into_response()
     } else if auth.github.is_some() {
         Html(include_str!("../../assets/github.html")).into_response()

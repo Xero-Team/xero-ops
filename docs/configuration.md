@@ -56,8 +56,10 @@ For interactive use, pair the [Ops CLI](planning.md) in a signed-in browser. HTT
 | Method | Route | Contract |
 |---|---|---|
 | POST | `/api/login` | In local mode only. Send JSON with string fields `username` and `password` and content type `application/json`. A successful response is 204 with Set-Cookie. |
-| GET | `/api/session` | Returns `username` and `expires_in` in seconds. |
+| GET | `/api/session` | Returns the username, remaining seconds, verified organizations and available boards. |
 | GET | `/api/report` | Returns the current collection. A 503 response may mean the first poll is pending. |
 | POST | `/api/logout` | Revokes this session, clears the cookie and returns 204. |
+
+For planning clients use the board keys returned by `GET /api/session`. Read `/api/workspace?space=personal` or `/api/board?space=org:NAME`. The first authorized organization is the default in GitHub mode. Requests use the signed-in identity. Other users’ personal boards cannot be selected. For an edit, POST to the same workspace URL with `X-Xero-Space` copied from the GET response and the current revision in the JSON body. This header guards against switching accounts or boards in an old tab. Authentication is still required. A missing binding in GitHub mode returns 428. A mismatch or stale revision returns 409. An unavailable board returns 403. A single local account may omit the binding.
 
 If a client only needs a fresh local report, `xero-ops check --config examples/projects.toml --json` works without a browser session.
