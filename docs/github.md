@@ -35,9 +35,20 @@ If sign-in fails, confirm the account and invitation state, the installation’s
 
 - Each flow has a random state, a browser-bound cookie and an S256 PKCE challenge. The state expires in ten minutes and is consumed once. An additional registered private origin can finish via a one-use handle valid for 45 seconds. The OAuth code stays on the public callback.
 - Legacy list mode reads up to twenty pages of 100 entries per lookup. The scan ends when it has found all configured organizations or reached the last page. An incomplete primary scan cannot trigger public verification.
-- Membership is checked at sign-in. An existing session can survive removal from an organization for up to one hour. Restart the process to revoke all sessions immediately. Changing the secret file also requires a restart.
-- The CLI pairs through a separate five-minute code and receives an origin-bound Ops session. It cannot approve other terminals or outlive the authorizing session's original expiry. Browser and CLI logout are independent. Run `xero-ops logout` on each paired terminal.
-- Validate a membership change with a new sign-in.
+- Browser sessions last up to one hour. An existing session can survive removal from an organization until it expires. A restart ends browser and temporary CLI sessions. Restart after changing the client secret file.
+- The CLI pairs through a five-minute code and receives an origin-bound Ops credential. Without `--remember` a terminal cannot outlive the original browser session deadline. Neither kind of terminal can approve another device. Browser and CLI logout are independent.
+
+## Remembered devices
+
+A remembered device has a fixed lifetime of 30 days by default. Only HTTPS and loopback origins can pair one. Set `serve --device-days N` to choose a limit from 1 to 90 days. Reducing the limit shortens existing grants. Starting with `--device-days 0` clears the registry and disables new remembered logins. A change to the authentication provider, local password, GitHub client ID, callback origin, organization mapping or membership verification mode invalidates existing grants. An account can have 12 devices and an instance can have 1,024. Revoke an unused device on `/cli` before pairing another at the limit.
+
+Ops rechecks GitHub membership at the first use after at most one hour. It never expands a device beyond its original organizations. Signing in again in a browser updates the proof for devices belonging to that numeric user ID. Failed provider requests do not extend stale access.
+
+- **Public membership** uses the [public organization list](https://docs.github.com/en/rest/orgs/orgs#list-organizations-for-a-user) and checks the login and numeric user ID again. These requests share the server's anonymous GitHub API quota.
+- **Private membership** can be renewed by signing in again through GitHub on the same Ops instance. No new terminal code is required while the device remains valid. An unverified organization is unavailable even when another organization can be verified.
+- **Optional unattended private recheck** uses a separately managed, organization-specific credential with [Members read permission](https://docs.github.com/en/rest/orgs/members#get-organization-membership-for-a-user). Add `[membership_token_files]` as shown in the example configuration. Store each credential in an owner-only file outside the checkout, relative to the TOML file or at an absolute path. Ops rereads it on verification. The operator must rotate or refresh these credentials. Use only the required read permission. Keep App keys and browser grants out of these files.
+
+With a persistent workspace the server writes a private sibling file such as `data/workspace.json.devices.json`. It contains device metadata, identity, membership timestamps and a digest of each random Ops credential. It never contains the original Ops credentials or GitHub tokens. Do not publish it or include it in plan exports. Restoring an old registry can restore revoked grants. For a recovery, restore plans separately and pair devices again. In-memory demo mode loses all devices on restart.
 
 ## Proxy settings
 

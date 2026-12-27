@@ -645,3 +645,126 @@ async fn only_versioned_static_files_can_be_cached_after_login() {
     }
     job.abort();
 }
+
+async fn device_request(app: &Router, user: &str, name: &str) -> String {
+    let payload = json!({"secret":random().unwrap(),"device":name});
+    let started =
+        body(send(app, post_at("/api/cli/start", SITE), &payload.to_string()).await).await;
+    assert_eq!(started["device_days"], 30);
+    let post = |path| post_at(path, SITE).header(header::COOKIE, user);
+    let mut approval = json!({"code":started["code"]});
+    let details = body(send(app, post("/api/cli/preview"), &approval.to_string()).await).await;
+    assert_eq!(details, json!({"device":name,"days":30}));
+    assert_eq!(
+        send(app, post("/api/cli/approve"), &approval.to_string())
+            .await
+            .status(),
+        400
+    );
+    approval["remember"] = json!(true);
+    assert_eq!(
+        send(app, post("/api/cli/approve"), &approval.to_string())
+            .await
+            .status(),
+        204
+    );
+    let finish = json!({"secret":payload["secret"]}).to_string();
+    let result = send(app, post_at("/api/cli/finish", SITE), &finish).await;
+    assert_eq!(result.status(), 204);
+    assert_eq!(
+        send(app, post_at("/api/cli/finish", SITE), &finish)
+            .await
+            .status(),
+        410
+    );
+    cookie(&result)
+}
+
+#[tokio::test]
+async fn only_the_approving_user_can_view_or_revoke_a_remembered_terminal() {
+    let (app, job) = mock_with(true).await;
+    let owner = cookie(&direct_login(&app, "both").await);
+    let other = cookie(&direct_login(&app, "second").await);
+    let laptop = device_request(&app, &owner, "Laptop").await;
+    let desktop = device_request(&app, &owner, "Desktop").await;
+    let get = |path, login: &str| target(path, SITE).header(header::COOKIE, login);
+    let list = |user| send(&app, get("/api/cli/devices", user), "");
+    assert_eq!(body(list(&other).await).await["devices"], json!([]));
+    let devices = body(list(&owner).await).await;
+    let rows = devices["devices"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["name"], "Laptop");
+    assert!(rows[0].get("digest").is_none() && rows[0].get("actor").is_none());
+    let auth = body(send(&app, get("/api/session", &laptop), "").await).await;
+    assert_eq!(auth["device"], rows[0]);
+    assert_eq!(auth["cli"], true);
+    assert_eq!(
+        send(&app, get("/api/workspace?space=personal", &laptop), "")
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(send(&app, get("/cli", &laptop), "").await.status(), 303);
+    assert_eq!(list(&laptop).await.status(), 401);
+    let data = json!({"id":rows[0]["id"]}).to_string();
+    let revoke = |user: &str| {
+        send(
+            &app,
+            post_at("/api/cli/revoke", SITE).header(header::COOKIE, user),
+            &data,
+        )
+    };
+    assert_eq!(revoke(&other).await.status(), 404);
+    assert_eq!(revoke(&desktop).await.status(), 401);
+    assert_eq!(revoke(&owner).await.status(), 204);
+    assert_eq!(
+        send(&app, get("/api/session", &laptop), "").await.status(),
+        401
+    );
+    assert_eq!(
+        send(
+            &app,
+            post_at("/api/logout", SITE).header(header::COOKIE, &owner),
+            "{}"
+        )
+        .await
+        .status(),
+        204
+    );
+    assert_eq!(
+        send(&app, get("/api/session", &desktop), "").await.status(),
+        200
+    );
+    job.abort();
+}
+
+#[tokio::test]
+async fn fresh_sign_in_caps_existing_devices_at_their_original_grant() {
+    let (app, job) = mock_with(true).await;
+    let owner = cookie(&direct_login(&app, "alpha").await);
+    let device = device_request(&app, &owner, "Mac").await;
+    let req = |path| send(&app, target(path, SITE).header(header::COOKIE, &device), "");
+    let expanded = cookie(&direct_login(&app, "both").await);
+    assert_eq!(
+        body(req("/api/session").await).await["organizations"],
+        json!(["Alpha"])
+    );
+    assert_eq!(req("/api/workspace?space=org:Beta").await.status(), 403);
+    let both = device_request(&app, &expanded, "Other Mac").await;
+    direct_login(&app, "beta").await;
+    assert_eq!(req("/api/session").await.status(), 401);
+    let session = || {
+        send(
+            &app,
+            target("/api/session", SITE).header(header::COOKIE, &both),
+            "",
+        )
+    };
+    assert_eq!(
+        body(session().await).await["organizations"],
+        json!(["Beta"])
+    );
+    direct_login(&app, "outsider").await;
+    assert_eq!(session().await.status(), 401);
+    job.abort();
+}

@@ -8,7 +8,7 @@
     <link rel="stylesheet" href="/login.css" />
     <script src="/cli.js" defer></script>
   </head>
-  <body>
+  <body class="connect">
     <main>
       <section class="identity" aria-label="Xero Ops">
         <div class="brand">
@@ -58,9 +58,25 @@
             <p id="pair-warn">
               只输入你刚刚在自己终端生成的配对码。授权后，该终端可以查看报告并编辑计划。
             </p>
+            <div id="request" role="status" hidden></div>
             <button id="submit" type="submit" disabled>授权这台终端</button>
           </form>
           <p id="notice" role="status" hidden></p>
+          <button id="again" type="button" hidden>连接另一台设备</button>
+          <details id="install">
+            <summary id="how">如何安装和登录</summary>
+            <pre><code id="commands"></code></pre>
+            <button id="copy" type="button">复制命令</button>
+            <p id="install-hint"></p>
+          </details>
+          <section id="terminals" aria-labelledby="devices-title">
+            <div class="devices-head">
+              <h2 id="devices-title">已授权设备</h2>
+              <button id="reload" type="button">刷新</button>
+            </div>
+            <div id="device-list"></div>
+            <p id="device-result" role="status"></p>
+          </section>
           <a href="/plans" id="back">返回项目规划</a>
         </div>
       </section>

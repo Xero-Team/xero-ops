@@ -1,4 +1,5 @@
 //! Origin-bound web and CLI sessions. No GitHub credentials are stored in sessions.
+mod devices;
 mod github;
 #[cfg(test)]
 mod github_tests;
@@ -28,7 +29,7 @@ const LIMIT: usize = 5;
 
 type Fingerprint = [u8; 32];
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Actor {
     pub username: String,
     pub github_id: Option<u64>,
@@ -98,6 +99,12 @@ impl Origin {
             .1
             .to_owned();
         Ok((authority, Self { base, secure }))
+    }
+    fn device_allowed(&self) -> bool {
+        self.secure
+            || reqwest::Url::parse(&self.base).is_ok_and(|url| {
+                matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            })
     }
     fn name(&self) -> &'static str {
         if self.secure {
@@ -210,6 +217,7 @@ pub(super) struct Auth {
     origins: BTreeMap<String, Origin>,
     tokens: Mutex<Tokens>,
     pairs: Mutex<pairing::Pairs>,
+    devices: devices::Registry,
 }
 
 impl Auth {
@@ -261,13 +269,23 @@ impl Auth {
                 "register the GitHub callback HTTPS origin with --origin"
             );
         }
+        let realm = if let Some(gh) = &github {
+            gh.device_realm()?
+        } else {
+            let (_, key) = local.as_ref().context("missing authentication provider")?;
+            fingerprint(key)
+        };
         Ok(Arc::new(Self {
+            devices: devices::Registry::new(realm),
             local,
             github,
             origins,
             tokens: Mutex::default(),
             pairs: Mutex::default(),
         }))
+    }
+    pub(super) fn device_store(&mut self, path: Option<&Path>, days: u16) -> Result<()> {
+        self.devices.open(path, days)
     }
     pub(super) fn org_ids(&self) -> Option<&BTreeMap<String, u64>> {
         self.github.as_ref().map(|gh| gh.org_ids())
@@ -383,12 +401,15 @@ async fn require_session(
     mut req: Request,
     next: Next,
 ) -> Response {
-    let remaining =
-        auth.tokens
-            .lock()
-            .await
-            .lookup(&origin, origin.read(req.headers()), Instant::now());
-    if let Some((actor, left)) = remaining {
+    let allow_device = matches!(
+        req.uri().path(),
+        "/api/workspace" | "/api/board" | "/api/report" | "/api/last-good" | "/report.md"
+    );
+    let remaining = match auth.access(&origin, req.headers(), allow_device).await {
+        Ok(value) => value,
+        Err(e) => return e,
+    };
+    if let Some(devices::Access { actor, left, .. }) = remaining {
         let mut binding = None;
         if matches!(req.uri().path(), "/plans" | "/board") {
             // A denied selector gets the board switcher only. Never substitute
@@ -484,6 +505,14 @@ async fn logout(
     Extension(origin): Extension<Origin>,
     headers: HeaderMap,
 ) -> Response {
+    if auth
+        .devices
+        .sign_out(&origin, origin.read(&headers))
+        .await
+        .is_err()
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "device_store_unavailable");
+    }
     auth.tokens
         .lock()
         .await
@@ -515,15 +544,20 @@ async fn current(
     Extension(origin): Extension<Origin>,
     headers: HeaderMap,
 ) -> Response {
-    let info = auth
-        .tokens
-        .lock()
-        .await
-        .lookup(&origin, origin.read(&headers), Instant::now());
-    if let Some((actor, left)) = info {
-        Json(session_info(&actor, left, &auth)).into_response()
-    } else {
-        error(StatusCode::UNAUTHORIZED, "sign_in_required")
+    match auth.access(&origin, &headers, true).await {
+        Ok(Some(devices::Access {
+            actor,
+            left,
+            device,
+        })) => {
+            let mut info = session_info(&actor, left, &auth);
+            if let Some(d) = device {
+                info["device"] = d;
+            }
+            Json(info).into_response()
+        }
+        Ok(None) => error(StatusCode::UNAUTHORIZED, "sign_in_required"),
+        Err(e) => e,
     }
 }
 #[derive(Deserialize)]
@@ -615,6 +649,9 @@ pub(super) fn routes(protected: Router, auth: Arc<Auth>) -> Router {
         .route("/api/cli/start", post(pairing::start))
         .route("/api/cli/finish", post(pairing::finish))
         .route("/api/cli/approve", post(pairing::approve))
+        .route("/api/cli/preview", post(pairing::preview))
+        .route("/api/cli/devices", get(devices::list))
+        .route("/api/cli/revoke", post(devices::revoke))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/session", get(current))

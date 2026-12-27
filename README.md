@@ -17,6 +17,23 @@ Xero Ops is a self-hosted workspace for open-source maintainers. Plan a release 
 
 The built-in examples cover **Nilix** and **zpdf**. See [the live policy](examples/projects.toml) for how a monolithic kernel and a PDF library use different release rules. The policies are advisory. Publishing and merging stay with maintainers.
 
+## Install the CLI
+
+For **Apple Silicon macOS** and **x86-64 Linux**, point Homebrew at this repository. The formula installs both `xops` and `xero-ops`. Replace `https://ops.example.org` with the HTTPS origin of your server.
+
+```sh
+brew tap xero-team/ops https://github.com/Xero-Team/xero-ops.git
+brew install xero-team/ops/xero-ops
+xops login --server https://ops.example.org --remember --space personal --open
+xops current
+xops spaces
+xops project list
+```
+
+Enter the code from your own terminal at `/cli`. Check the signed-in account, device name and lifetime before approving. The example saves the personal board as your default. Run `xops use ORG` to switch, `xops use personal` to switch back or `xops --space ORG project list` for one command. Use `brew upgrade xero-team/ops/xero-ops` to upgrade.
+
+`--remember` requires version 0.4 or newer on the server. It requests a revocable device login for 30 days by default. Omit it for a temporary login. Revoke a lost device from `/cli` or sign out locally with `xops logout`. Read about [membership rechecks](docs/github.md#remembered-devices) and [workspace selection](docs/planning.md#pair-the-cli). For other platforms, build from source as shown below.
+
 ## Try it
 
 Use a current stable Rust toolchain. After compilation the demo is entirely offline. The service rows in the demo are simulated. Its workflow rows are historical public observations.
@@ -64,14 +81,14 @@ xero-ops plan import "Example plan" examples/roadmap.md --section "Next mileston
 
 Review the preview and repeat the last command with `--apply` to commit the batch. See [full CLI examples](docs/planning.md).
 
-**Upgrading to 0.3** with GitHub sign-in splits the old workspace by configured repository owner at startup. Back up the file first and review [migration and recovery](docs/planning.md#storage-and-recovery). Upgrade the CLI too. Use `xero-ops spaces` to list your boards and add `--space personal` or `--space ORG` when editing. For private memberships enable the App’s organization **Members** read permission on each installation and set `direct_memberships = true` in the GitHub configuration.
+**Upgrading to 0.3** with GitHub sign-in splits the old workspace by configured repository owner at startup. Back up the file first and review [migration and recovery](docs/planning.md#storage-and-recovery). Upgrade the CLI too. Use `xero-ops spaces` to list your boards and select a workspace with `xero-ops use personal` or `xero-ops use ORG`. For private memberships enable the App’s organization **Members** read permission on each installation and set `direct_memberships = true` in the GitHub configuration.
 
 **Upgrading from 0.1.x** preserves local login when using the same password file. The live workspace defaults to `data/workspace.json`. Back up that file and the release policy separately. Check proxy limits before importing documents. If the address in your browser differs from the local listener, add an explicit `--origin` for that address. See [sessions and proxies](docs/configuration.md#sign-in-and-proxy-configuration) and the Linux [user service template](deploy/xero-ops.service).
 
 | Authenticated route | Output |
 |---|---|
 | `/` | Project list and expandable evidence |
-| `/plans`, `/board`, `/cli` | Planning, GitHub relationships and CLI pairing |
+| `/plans`, `/board`, `/cli` | Planning, GitHub relationships, CLI pairing and revocation |
 | `/api/workspace` | GET one board or POST a revisioned edit with the matching board binding |
 | `/api/board` | GitHub status and roadmap links with collection timestamps |
 | `/api/session` | Current identity, available boards and seconds remaining |

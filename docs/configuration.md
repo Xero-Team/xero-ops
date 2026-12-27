@@ -30,7 +30,7 @@ The polling service saves the last complete report by renaming a temporary file 
 
 ## Sign-in and proxy configuration
 
-For local mode use one randomly generated password of 32 to 256 printable ASCII characters without spaces. Restrict the file to its owner. The page at `/login` and its static assets contain no project data. The browser uses a host-only HttpOnly cookie, and the process keeps a fingerprint of the random session identifier in memory. Local sessions last up to 12 hours. GitHub sessions last up to one hour. A restart signs everyone out. The 257th session replaces the oldest of 256. Five failed attempts in a 30-second window trigger a shared cooldown for the account. A throttled login returns 429 with a `Retry-After` value in seconds.
+For local mode use one randomly generated password of 32 to 256 printable ASCII characters without spaces. Restrict the file to its owner. The page at `/login` and its static assets contain no project data. The browser uses a host-only HttpOnly cookie, and the process keeps a fingerprint of the random session identifier in memory. Local browser sessions last up to 12 hours. GitHub browser sessions last up to one hour. A restart ends browser and temporary CLI sessions. [Remembered devices](github.md#remembered-devices) use a separate registry and expiry. Use `--device-days 0` to invalidate remembered logins and disable new ones. The 257th session replaces the oldest of 256. Five failed attempts in a 30-second window trigger a shared cooldown for the account. A throttled login returns 429 with a `Retry-After` value in seconds.
 
 The server always listens on `127.0.0.1`. It accepts the loopback IP and `localhost` at the bound port. Register each additional browser address explicitly. For example, use `--origin http://127.0.0.1:19843` with a local SSH forward on port 19843. An HTTP address must be loopback, private IPv4, or in the shared IPv4 range used by Tailscale. The operator is responsible for ensuring encryption on any remote path. Use a dedicated hostname because cookies are shared across ports on the same host.
 
@@ -58,7 +58,9 @@ For interactive use, pair the [Ops CLI](planning.md) in a signed-in browser. HTT
 | POST | `/api/login` | In local mode only. Send JSON with string fields `username` and `password` and content type `application/json`. A successful response is 204 with Set-Cookie. |
 | GET | `/api/session` | Returns the username, remaining seconds, verified organizations and available boards. |
 | GET | `/api/report` | Returns the current collection. A 503 response may mean the first poll is pending. |
-| POST | `/api/logout` | Revokes this session, clears the cookie and returns 204. |
+| POST | `/api/logout` | Revokes this session or device, clears the cookie and returns 204. |
+| GET | `/api/cli/devices` | Lists the signed-in browser user's remembered devices. |
+| POST | `/api/cli/revoke` | Revokes one of the signed-in browser user's device IDs. |
 
 For planning clients use the board keys returned by `GET /api/session`. Read `/api/workspace?space=personal` or `/api/board?space=org:NAME`. The first authorized organization is the default in GitHub mode. Requests use the signed-in identity. Other users’ personal boards cannot be selected. For an edit, POST to the same workspace URL with `X-Xero-Space` copied from the GET response and the current revision in the JSON body. This header guards against switching accounts or boards in an old tab. Authentication is still required. A missing binding in GitHub mode returns 428. A mismatch or stale revision returns 409. An unavailable board returns 403. A single local account may omit the binding.
 

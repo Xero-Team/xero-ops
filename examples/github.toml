@@ -12,3 +12,9 @@ direct_memberships = true
 [organizations]
 example-one = 101
 example-two = 102
+
+# Optional unattended verification for private memberships on remembered devices.
+# Use owner-only, separately rotated Members read credentials outside the checkout.
+# [membership_token_files]
+# example-one = "example-one.members-token"
+# example-two = "example-two.members-token"

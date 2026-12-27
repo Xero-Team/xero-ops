@@ -22,3 +22,6 @@ cli.json
 __pycache__/
 *.pyc
 *.before-spaces-*
+*.devices.json
+*.cli-lock
+*.members-token

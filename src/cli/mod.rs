@@ -32,7 +32,23 @@ pub enum Commands {
     Login {
         #[arg(long)]
         open: bool,
+        /// Request a persistent, revocable device login. Requires browser confirmation.
+        #[arg(long)]
+        remember: bool,
+        /// Friendly device name shown in the browser, e.g. "Office Mac"
+        #[arg(long, requires = "remember")]
+        device: Option<String>,
     },
+    /// Save a verified board as the default for this login, or remove the default
+    Use {
+        /// An organization login, "personal" or an explicit org:NAME
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        workspace: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Show the server, effective workspace, saved default and expiry
+    Current,
     /// Print your current identity and session lifetime
     Whoami,
     /// List your available personal and organization boards
@@ -390,9 +406,15 @@ pub async fn run(command: Commands, opt: Connection) -> Result<()> {
         }
         return Ok(());
     }
-    let api = api::Api::open(opt, matches!(command, Commands::Login { .. }))?;
+    let mut api = api::Api::open(opt, matches!(command, Commands::Login { .. }))?;
     let cmd = match command {
-        Commands::Login { open } => return api.login(open).await,
+        Commands::Login {
+            open,
+            remember,
+            device,
+        } => return api.login(open, remember, device).await,
+        Commands::Use { workspace, .. } => return api.set_default(workspace, machine).await,
+        Commands::Current => return api.current(machine).await,
         Commands::Board {
             project,
             unlinked,
@@ -479,10 +501,11 @@ pub async fn run(command: Commands, opt: Connection) -> Result<()> {
             }
             for s in spaces {
                 println!(
-                    "{}  {}  {}",
+                    "{}  {}  {}{}",
                     s["key"].as_str().unwrap_or(""),
                     s["kind"].as_str().unwrap_or(""),
-                    s["name"].as_str().unwrap_or("")
+                    s["name"].as_str().unwrap_or(""),
+                    if api.is_default(s) { "  [default]" } else { "" }
                 );
             }
             return Ok(());

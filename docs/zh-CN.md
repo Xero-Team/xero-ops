@@ -23,21 +23,40 @@ Xero Ops 把项目规划、GitHub 关联看板和发布验收放进一个自托�
 
 ## 成员登录和 CLI
 
-团队部署建议使用 [GitHub App 登录](github.md)。保留现有回调，新增 `https://ops.example.org/auth/github/callback` 并换成自己的域名。参照 [示例](../examples/github.toml) 配置 Client ID、单独保存的 Client secret、组织名称与数字 ID。启动参数用 `--github-config` 替换 `--password-file`，并配置相同的 HTTPS `--origin`。只有任一允许组织的有效成员能登录。成员在登录时核验，会话最长一小时。
+团队部署建议使用 [GitHub App 登录](github.md)。保留现有回调，新增 `https://ops.example.org/auth/github/callback` 并换成自己的域名。参照 [示例](../examples/github.toml) 配置 Client ID、单独保存的 Client secret、组织名称与数字 ID。启动参数用 `--github-config` 替换 `--password-file`，并配置相同的 HTTPS `--origin`。只有任一允许组织的有效成员能登录。成员在登录时核验，网页会话最长一小时。
 
 授权页显示请求授权的应用名。请在 GitHub 账号选择器里使用加入组织的个人账号。要支持私密成员，在 GitHub App 的 Organization permissions 中把 Members 设为 Read-only，让每个组织的所有者接受新增权限。随后在配置文件的 `[organizations]` 上方加入 `direct_memberships = true`，重启并重新登录。Ops 逐个核对当前账号在允许组织中的成员状态，验证用户与组织各自的名称和数字 ID，无需公开成员身份。未开启此设置时沿用旧版的成员列表与公开成员核验逻辑。
 
-~~~sh
-xero-ops login --server https://ops.example.org --open
-xero-ops spaces
-xero-ops --space Zero-kernel board Nilix --number 456
-xero-ops --space Zero-kernel plan gantt Nilix --weeks 16
-xero-ops --space personal project add "示例项目"
-xero-ops draft examples/roadmap.md --section Packages --table
-xero-ops --space personal plan import "示例项目" examples/roadmap.md --section "Next milestone"
-~~~
+### 在本机连接远程看板
 
-命令行继承配对账号的看板权限。在 GitHub 模式下，写入前用 `--space` 明确选择看板，也可以设置 `XERO_OPS_SPACE`。未指定时读取首个有权限的组织看板。只将配对码输入你自己发起登录的 Ops 页面。预览完成后，追加 `--apply --revision N` 提交，N 换成预览打印的版本。可以用 `--github 42,56` 关联同一仓库的编号。用 `--prompt` 为自己的工具生成输入，`--from-json` 导入整理后的数组。服务端无需模型接口。详见[命令、格式与恢复方法](planning.md)。
+Apple 芯片 Mac 和 x86-64 Linux 可以直接用 Homebrew 安装。第一条命令将现有项目仓库登记为软件源，第二条命令安装 `xops` 和 `xero-ops`。将登录命令中的示例域名替换为自己的服务地址。
+
+```sh
+brew tap xero-team/ops https://github.com/Xero-Team/xero-ops.git
+brew install xero-team/ops/xero-ops
+xops login --server https://ops.example.org --remember --space personal --open
+xops current
+xops spaces
+xops project list
+```
+
+只在自己的 Ops 站点输入当前终端生成的 8 位配对码，5 分钟内有效。确认网页上的账号、设备名和时长后再授权。`--device "工作电脑"` 可以给长期登录的设备命名。终端与网页使用同一份远程数据，后续无需再输入网址。升级时执行 `brew upgrade xero-team/ops/xero-ops`。
+
+- `--remember` 默认授权 30 天，网页退出或正式服务重启后仍然有效。去掉此参数即可临时登录。`xops logout` 会撤销当前终端，丢失设备时在网页 `/cli` 单独撤销。请勿分享本机 `cli.json`。
+- 组织资格最多缓存一小时。到期后，下次使用时自动复核公开成员资格。私密成员可以重新用 GitHub 登录网页来更新资格，无需再次配对。管理员也可单独配置[只读成员查询](github.md#remembered-devices)。如果复核失败，Ops 会暂停对应权限。
+- 用 `xops use personal` 将个人看板设为默认值，`xops use Zero-kernel` 切换到组织。`xops use --clear` 清除默认值。优先使用单次 `--space` 参数，其次是环境变量 `XERO_OPS_SPACE`，最后是保存的设置。都未指定时，GitHub 模式默认读取第一个有权限的组织看板，写入前必须选定看板。
+- 服务器可用 `--device-days` 设置 1 至 90 天的期限。设为 0 会撤销已有设备并关闭长期授权。正式服务把设备记录单独保存在工作区旁的 `*.devices.json`，恢复计划备份时不要恢复过期的设备授权。
+
+```sh
+xops --space Zero-kernel board Nilix --number 456
+xops --space Zero-kernel plan gantt Nilix --weeks 16
+xops --space Xero-Team board zpdf --unlinked
+xops --space personal project add "示例项目"
+xops draft examples/roadmap.md --section Packages --table
+xops --space personal plan import "示例项目" examples/roadmap.md --section "Next milestone"
+```
+
+示例文档路径相对于源码目录。预览完成后，追加 `--apply --revision N` 提交，N 换成预览打印的版本。可以用 `--github 42,56` 关联同一仓库的编号。用 `--prompt` 为自己的工具生成输入，`--from-json` 导入整理后的数组。服务端无需模型接口。详见[命令、格式与恢复方法](planning.md)。
 
 升级到 0.3 前请备份工作区。首次以 GitHub 模式打开旧文件时，服务保留一份 `workspace.json.before-spaces-时间戳`，按仓库所有者拆分旧项目，保留计划编号、依赖和变更记录。未能匹配的项目保存在 `unassigned` 下，仅供运维人员离线处理。命令行导出仅包括选中的看板，完整备份要保留整个文件。服务器文件和备份包含个人计划，请限制访问。回退 0.2 需要恢复旧程序和旧文件，先另存新版数据以保留升级后的修改。
 
@@ -69,7 +88,7 @@ mkdir -p secrets
 
 ### 本地账号模式和升级
 
-- 保留原来的用户名和密码文件。网页和 API 均改用会话，旧的 HTTP Basic 请求需要迁移。会话最长 12 小时，服务重启后需要重新登录。退出会同步到同一浏览器和站点的其他看板标签页。
+- 保留原来的用户名和密码文件。网页和 API 均改用会话，旧的 HTTP Basic 请求需要迁移。单账号模式的网页会话最长 12 小时，服务重启后需重新登录网页。退出会同步到同一浏览器和站点的其他看板标签页。
 - 默认接受本机 `127.0.0.1` 和 `localhost` 以及服务实际端口。使用 SSH 转发到其他端口时，增加对应的参数，例如 `--origin http://127.0.0.1:19843`。多个入口可重复指定。
 - 远程访问使用加密通道。推荐使用独立 HTTPS 域名，在代理转发时保留原始 Host，并为服务增加 `--origin https://ops.example.org`。这个参数只登记允许访问的地址，证书和 TLS 由反向代理处理。不要直接将 HTTP 端口暴露在公网。
 - 未登录时看板会跳转至 `/login`，报告、下载和健康检查返回 401。脚本可使用[会话接口](configuration.md#sign-in-and-proxy-configuration)或直接运行 `xero-ops check`。

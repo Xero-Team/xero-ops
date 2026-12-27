@@ -9,12 +9,61 @@ use std::{env, fs, path::PathBuf, time::Duration};
 struct Saved {
     server: String,
     cookie: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_space: Option<DefaultSpace>,
+}
+
+// A name alone can point to another board after an organization change.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultSpace {
+    key: String,
+    binding: String,
+}
+
+impl DefaultSpace {
+    fn matches(&self, identity: &Value) -> bool {
+        find_space(identity, &self.key).is_some_and(|s| s["binding"] == self.binding)
+    }
+}
+
+fn selector(name: String) -> String {
+    if matches!(name.as_str(), "local" | "personal") || name.starts_with("org:") {
+        name
+    } else {
+        format!("org:{name}")
+    }
+}
+
+fn find_space<'a>(identity: &'a Value, key: &str) -> Option<&'a Value> {
+    identity["spaces"].as_array()?.iter().find(|s| {
+        s["key"]
+            .as_str()
+            .is_some_and(|k| k.eq_ignore_ascii_case(key))
+    })
+}
+
+fn verified_default(identity: &Value, key: &str) -> Result<DefaultSpace> {
+    let record =
+        find_space(identity, key).context("no access to this workspace, run xero-ops spaces")?;
+    Ok(DefaultSpace {
+        key: record["key"]
+            .as_str()
+            .context("missing workspace key")?
+            .into(),
+        binding: record["binding"]
+            .as_str()
+            .context("missing workspace identity")?
+            .into(),
+    })
 }
 
 #[derive(Deserialize)]
 struct Pair {
     code: String,
     expires_in: u64,
+    #[serde(default)]
+    device_days: u16,
 }
 
 pub(super) struct Api {
@@ -23,6 +72,7 @@ pub(super) struct Api {
     path: PathBuf,
     cookie: Option<String>,
     space: Option<String>,
+    default_space: Option<DefaultSpace>,
     binding: std::sync::OnceLock<String>,
 }
 
@@ -66,30 +116,34 @@ fn check_cookie(cookie: &str, base: &str) -> Result<()> {
     Ok(())
 }
 
+fn read_saved(path: &std::path::Path) -> Result<Option<Saved>> {
+    if path.try_exists()? {
+        let meta = fs::symlink_metadata(path)?;
+        ensure!(meta.is_file() && meta.len() < 4096, "invalid session file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            ensure!(
+                meta.permissions().mode() & 0o077 == 0,
+                "session file must be owner-only"
+            );
+        }
+        Ok(Some(
+            serde_json::from_slice(&fs::read(path)?)
+                .map_err(|_| anyhow::anyhow!("invalid session file"))?,
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
 impl Api {
     pub(super) fn open(opt: Connection, login: bool) -> Result<Self> {
         let path = match opt.session_file {
             Some(path) => path,
             None => default_path()?,
         };
-        let saved: Option<Saved> = if path.try_exists()? {
-            let meta = fs::symlink_metadata(&path)?;
-            ensure!(meta.is_file() && meta.len() < 4096, "invalid session file");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                ensure!(
-                    meta.permissions().mode() & 0o077 == 0,
-                    "session file must be owner-only"
-                );
-            }
-            Some(
-                serde_json::from_slice(&fs::read(&path)?)
-                    .map_err(|_| anyhow::anyhow!("invalid session file"))?,
-            )
-        } else {
-            None
-        };
+        let saved = read_saved(&path)?;
         let base = origin(
             &opt.server
                 .or_else(|| env::var("XERO_OPS_URL").ok())
@@ -107,19 +161,20 @@ impl Api {
             login || saved.is_some(),
             "sign in first with xero-ops login --server {base}"
         );
-        let space = opt
-            .space
-            .or_else(|| env::var("XERO_OPS_SPACE").ok())
-            .map(|name| {
-                if matches!(name.as_str(), "local" | "personal") || name.starts_with("org:") {
-                    name
-                } else {
-                    format!("org:{name}")
-                }
-            });
+        let default_space = saved.as_ref().and_then(|s| s.default_space.clone());
+        let mut space = opt.space.map(selector);
+        let binding = std::sync::OnceLock::new();
+        if !login {
+            space = space.or_else(|| env::var("XERO_OPS_SPACE").ok().map(selector));
+            if let (None, Some(default)) = (&space, &default_space) {
+                space = Some(default.key.clone());
+                let _ = binding.set(default.binding.clone());
+            }
+        }
         Ok(Self {
             space,
-            binding: std::sync::OnceLock::new(),
+            default_space,
+            binding,
             http: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(20))
@@ -127,7 +182,7 @@ impl Api {
                 .build()?,
             base,
             path,
-            cookie: if login { None } else { saved.map(|s| s.cookie) },
+            cookie: saved.map(|s| s.cookie),
         })
     }
     async fn send(&self, path: &str, body: Option<&Value>) -> Result<Response> {
@@ -179,25 +234,58 @@ impl Api {
         if status == StatusCode::UNAUTHORIZED {
             bail!("sign in again with xero-ops login --server {}", self.base)
         }
-        if status == StatusCode::CONFLICT {
-            bail!("the plan changed on the server, refresh and try again")
-        }
         let msg = response.json::<Value>().await.ok().and_then(|v| {
             v.get("error")?
                 .as_str()
                 .filter(|s| collect::segment(s))
                 .map(str::to_owned)
         });
-        bail!("{} {}", status, msg.unwrap_or_default())
+        match msg.as_deref() {
+            Some("device_verification_required") => bail!(
+                "verify private membership by signing in at {}/cli again, then retry",
+                self.base
+            ),
+            Some("membership_unavailable") => {
+                bail!("membership check unavailable, try again later")
+            }
+            Some("space_changed" | "space_not_available") => {
+                bail!("workspace unavailable or changed. Run xero-ops spaces and xero-ops use NAME. For a private membership, sign in at {}/cli again", self.base)
+            }
+            Some("device_limit") => {
+                bail!("remove an old device at {}/cli, then try again", self.base)
+            }
+            Some("device_login_disabled") => {
+                bail!("the server does not support remembered devices, omit --remember")
+            }
+            _ if status == StatusCode::CONFLICT => {
+                bail!("the plan changed on the server, refresh and try again")
+            }
+            _ => bail!("{} {}", status, msg.unwrap_or_default()),
+        }
     }
-    pub(super) async fn login(&self, open: bool) -> Result<()> {
+    pub(super) async fn login(
+        &mut self,
+        open: bool,
+        remember: bool,
+        device: Option<String>,
+    ) -> Result<()> {
+        let old = self.cookie.take();
+        let label = device.unwrap_or_else(|| format!("{} CLI", env::consts::OS));
+        ensure!(
+            plan::text(&label, 1, 48, false),
+            "use a device name of 1–48 printable characters"
+        );
         let mut buf = [0u8; 32];
         SystemRandom::new()
             .fill(&mut buf)
             .map_err(|_| anyhow::anyhow!("could not begin login"))?;
         let payload = json!({"secret":URL_SAFE_NO_PAD.encode(buf)});
+        let mut start = payload.clone();
+        if remember {
+            start["device"] = json!(label.trim());
+        }
         let pair: Pair = self
-            .send("/api/cli/start", Some(&payload))
+            .send("/api/cli/start", Some(&start))
             .await?
             .json()
             .await
@@ -206,8 +294,19 @@ impl Api {
             pair.code.len() == 9 && collect::segment(&pair.code),
             "invalid pairing code"
         );
+        ensure!(
+            remember == (pair.device_days > 0),
+            "server does not support this login mode"
+        );
         let url = format!("{}/cli", self.base);
         eprintln!("Open {url} in your browser.\nEnter {} only on that site to authorize this terminal. Expires in five minutes.",pair.code);
+        if remember {
+            eprintln!(
+                "Device: {} · {} days. Revoke at {url}.",
+                label.trim(),
+                pair.device_days
+            );
+        }
         if open {
             #[cfg(target_os = "macos")]
             let _ = std::process::Command::new("open").arg(&url).status();
@@ -232,18 +331,141 @@ impl Api {
                 .and_then(|s| s.split(';').next())
                 .context("session missing")?;
             check_cookie(cookie, &self.base)?;
-            let saved = Saved {
-                cookie: cookie.into(),
-                server: self.base.clone(),
-            };
-            plan::atomic_write(&self.path, &serde_json::to_vec(&saved)?)?;
+            self.cookie = Some(cookie.into());
+            let verified = self.finish_login(remember, old.as_deref()).await;
+            if let Err(err) = verified {
+                // A failed local save must not leave a new unattended device.
+                let _ = self.send("/api/logout", Some(&json!({}))).await;
+                return Err(err);
+            }
+            if let Some(previous) = old {
+                let fresh = self.cookie.replace(previous);
+                if self.send("/api/logout", Some(&json!({}))).await.is_err() {
+                    eprintln!("Revoke the old device at {url} if it is still listed.");
+                }
+                self.cookie = fresh;
+            }
             println!("Signed in to {}", self.base);
             return Ok(());
         }
         bail!("pairing expired")
     }
+    fn save_session(&self, expected: Option<&str>) -> Result<()> {
+        // Never replace another login from a simultaneous command.
+        let _lock = self.check_saved(expected)?;
+        let saved = Saved {
+            server: self.base.clone(),
+            cookie: self.cookie.clone().context("no active login")?,
+            default_space: self.default_space.clone(),
+        };
+        plan::atomic_write(&self.path, &serde_json::to_vec(&saved)?)
+    }
+
+    // A separate lock survives the atomic rename of the session itself.
+    // Hold it only for local file operations, never while waiting on a server.
+    fn check_saved(&self, expected: Option<&str>) -> Result<fs::File> {
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let mut name = self.path.as_os_str().to_os_string();
+        name.push(".cli-lock");
+        let mut options = fs::OpenOptions::new();
+        options.create(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options.open(name)?;
+        lock.try_lock()
+            .context("another command is updating your login, try again")?;
+        let prior = read_saved(&self.path)?;
+        ensure!(
+            prior.as_ref().map(|s| s.cookie.as_str()) == expected
+                && prior.is_none_or(|s| s.server == self.base),
+            "login changed while this command was running, try again"
+        );
+        Ok(lock)
+    }
+
+    async fn finish_login(&mut self, remember: bool, previous: Option<&str>) -> Result<()> {
+        let identity = self.whoami().await?;
+        ensure!(
+            identity["cli"] == true && remember == identity["device"].is_object(),
+            "server returned an unexpected login mode"
+        );
+        self.default_space = if let Some(key) = &self.space {
+            Some(verified_default(&identity, key)?)
+        } else {
+            self.default_space.take().filter(|d| d.matches(&identity))
+        };
+        self.save_session(previous)
+    }
+
+    pub(super) fn is_default(&self, space: &Value) -> bool {
+        self.default_space
+            .as_ref()
+            .is_some_and(|d| space["key"] == d.key && space["binding"] == d.binding)
+    }
+
+    pub(super) async fn set_default(&mut self, name: Option<String>, machine: bool) -> Result<()> {
+        let identity = self.whoami().await?;
+        self.default_space = name
+            .map(|n| verified_default(&identity, &selector(n)))
+            .transpose()?;
+        self.save_session(self.cookie.as_deref())?;
+        let value = self.default_space.as_ref().map(|s| s.key.as_str());
+        if machine {
+            return print_json(&json!({"server": self.base, "default_space":value}));
+        }
+        println!("Default workspace: {}", value.unwrap_or("(none)"));
+        Ok(())
+    }
+
+    pub(super) async fn current(&self, machine: bool) -> Result<()> {
+        let mut identity = self.whoami().await?;
+        let selected = if let Some(key) = &self.space {
+            let default = verified_default(&identity, key)?;
+            ensure!(
+                self.binding.get().is_none_or(|b| *b == default.binding),
+                "saved workspace has changed, run xero-ops use NAME"
+            );
+            default.key
+        } else {
+            identity["spaces"][0]["key"]
+                .as_str()
+                .context("no workspace")?
+                .to_owned()
+        };
+        let default = self.default_space.as_ref().map(|d| d.key.as_str());
+        if machine {
+            identity["server"] = json!(self.base);
+            identity["space"] = json!(selected);
+            identity["default_space"] = json!(default);
+            return print_json(&identity);
+        }
+        println!(
+            "Server: {}\nAccount: {}\nWorkspace: {}\nDefault: {}",
+            self.base,
+            identity["username"].as_str().unwrap_or("?"),
+            selected,
+            default.unwrap_or("(none)")
+        );
+        if let Some(device) = identity["device"]["name"].as_str() {
+            println!(
+                "Device: {}\nExpires: {}",
+                device,
+                identity["device"]["expires_at"].as_str().unwrap_or("?")
+            );
+        } else {
+            println!("Expires in: {} seconds", identity["expires_in"]);
+        }
+        Ok(())
+    }
+
     pub(super) async fn logout(&self) -> Result<()> {
         self.send("/api/logout", Some(&json!({}))).await?;
+        let _lock = self.check_saved(self.cookie.as_deref())?;
         fs::remove_file(&self.path)?;
         println!("Signed out of {}", self.base);
         Ok(())
@@ -281,6 +503,31 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_sessions_need_no_migration_and_defaults_follow_the_account() {
+        let saved: Saved = serde_json::from_value(
+            json!({"server":"https://ops.example.com","cookie":"placeholder"}),
+        )
+        .unwrap();
+        assert!(saved.default_space.is_none());
+        let scope = |uid, oid| {
+            json!({"spaces":[
+                {"key":"personal","binding":format!("user-{uid}")},
+                {"key":"org:Example","binding":format!("user-{uid}.org-{oid}")}
+            ]})
+        };
+        let user = scope(11, 41);
+        let personal = verified_default(&user, "personal").unwrap();
+        assert!(personal.matches(&user));
+        assert!(!personal.matches(&scope(12, 41)));
+        let org = verified_default(&user, &selector("example".into())).unwrap();
+        assert_eq!(org.key, "org:Example");
+        assert!(org.matches(&user));
+        assert!(!org.matches(&scope(11, 42)));
+        assert!(!org.matches(&scope(12, 41)));
+        assert!(verified_default(&user, "org:Elsewhere").is_err());
+    }
+
     #[test]
     fn cli_limits_credentials_to_its_endpoint() {
         assert!(origin("http://ops.example.com").is_err());

@@ -15,6 +15,8 @@ struct Settings {
     origin: String,
     #[serde(default)]
     direct_memberships: bool,
+    #[serde(default)]
+    membership_token_files: BTreeMap<String, PathBuf>,
     organizations: BTreeMap<String, u64>,
 }
 pub(super) struct GitHub {
@@ -22,6 +24,7 @@ pub(super) struct GitHub {
     client_id: String,
     secret: String,
     direct_memberships: bool,
+    membership_token_files: BTreeMap<String, PathBuf>,
     organizations: BTreeMap<String, u64>,
     http: Client,
     flows: Mutex<VecDeque<Flow>>,
@@ -40,7 +43,7 @@ struct Flow {
 }
 enum Login {
     Member(Actor),
-    NotVerified,
+    NotVerified(u64),
     NotPersonal,
 }
 #[derive(Deserialize)]
@@ -116,7 +119,19 @@ impl GitHub {
             (24..=256).contains(&secret.len()) && secret.bytes().all(|b| b.is_ascii_graphic()),
             "invalid GitHub client secret file"
         );
+        ensure!(
+            cfg.membership_token_files
+                .keys()
+                .all(|n| cfg.organizations.contains_key(n)),
+            "membership token files must match configured organizations"
+        );
+        let membership_token_files = cfg
+            .membership_token_files
+            .into_iter()
+            .map(|(name, p)| (name, path.parent().unwrap_or(Path::new(".")).join(p)))
+            .collect();
         Ok(Self {
+            membership_token_files,
             base: cfg.origin,
             client_id: cfg.client_id,
             secret,
@@ -148,6 +163,102 @@ impl GitHub {
     pub(super) fn org_ids(&self) -> &BTreeMap<String, u64> {
         &self.organizations
     }
+    pub(super) fn device_realm(&self) -> Result<Fingerprint> {
+        Ok(fingerprint(&serde_json::to_vec(&(
+            "github",
+            &self.base,
+            &self.client_id,
+            &self.organizations,
+            self.direct_memberships,
+            self.membership_token_files.keys().collect::<Vec<_>>(),
+        ))?))
+    }
+
+    // Revalidate only what was approved. A deployment can provide separately
+    // managed, Members:read credentials for private memberships. In their
+    // absence a public record or a new browser sign-in is required.
+    pub(super) async fn device_memberships(
+        &self,
+        actor: &Actor,
+        approved: &[String],
+    ) -> Result<Vec<String>> {
+        let uid = actor.github_id.context("no GitHub identity")?;
+        ensure!(
+            uid > 0 && collect::segment(&actor.username),
+            "invalid identity"
+        );
+        let mut verified = Vec::new();
+        let mut public = Vec::new();
+        for (name, expected) in &self.organizations {
+            if !approved.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                continue;
+            }
+            let Some(file) = self.membership_token_files.get(name) else {
+                public.push(name);
+                continue;
+            };
+            let read_token = super::super::private_file(file)?;
+            ensure!(!read_token.is_empty(), "missing membership reader");
+            let path = format!("/orgs/{name}/memberships/{}", actor.username);
+            let res = self
+                .http
+                .get(self.url(&path, true))
+                .header(header::ACCEPT, "application/vnd.github+json")
+                .bearer_auth(read_token)
+                .send()
+                .await
+                .map_err(|_| anyhow::anyhow!("membership check failed"))?;
+            if res.status() == StatusCode::NOT_FOUND {
+                continue;
+            }
+            let item: DirectMembership = collect::response_json(res).await?;
+            if item.state == "active"
+                && item.user.id == uid
+                && item.user.login.eq_ignore_ascii_case(&actor.username)
+                && item.organization.id == *expected
+                && name.eq_ignore_ascii_case(&item.organization.login)
+            {
+                verified.push(name.clone());
+            }
+        }
+        if !public.is_empty() {
+            let path = format!("/users/{}", actor.username);
+            let get = |path: &str| {
+                self.http
+                    .get(self.url(path, true))
+                    .header(header::ACCEPT, "application/vnd.github+json")
+            };
+            let mut matches = Vec::new();
+            for page in 1..=20 {
+                let orgs: Vec<Org> =
+                    collect::json(get(&format!("{path}/orgs?per_page=100&page={page}"))).await?;
+                for org in &orgs {
+                    if self.allowed(org)
+                        && public
+                            .iter()
+                            .any(|name| name.eq_ignore_ascii_case(&org.login))
+                        && !matches.contains(&org.login)
+                    {
+                        matches.push(org.login.clone());
+                    }
+                }
+                if orgs.len() < 100 || matches.len() == public.len() {
+                    break;
+                }
+            }
+            if !matches.is_empty() {
+                let user: User = collect::json(get(&path)).await?;
+                if user.kind == "User"
+                    && user.id == uid
+                    && user.login.eq_ignore_ascii_case(&actor.username)
+                {
+                    verified.extend(matches);
+                }
+            }
+        }
+        Ok(verified)
+    }
+
     fn allowed(&self, org: &Org) -> bool {
         self.organizations
             .iter()
@@ -239,7 +350,7 @@ impl GitHub {
             self.listed(&user, &grant.access_token).await?
         };
         if names.is_empty() {
-            return Ok(Login::NotVerified);
+            return Ok(Login::NotVerified(user.id));
         }
         Ok(Login::Member(Actor {
             username: user.login,
@@ -489,6 +600,11 @@ async fn finish(
         tokio::time::timeout(Delay::from_secs(17), gh.exchange(&code, &flow.verifier)).await;
     let mut response = match result {
         Ok(Ok(Login::Member(actor))) => {
+            if let Some(uid) = actor.github_id {
+                if auth.devices.verified(uid, Some(&actor)).await.is_err() {
+                    return failure("unavailable");
+                }
+            }
             let Ok(cookie) = auth.issue(origin, &headers, actor, auth.lifetime()).await else {
                 return failure("unavailable");
             };
@@ -499,7 +615,12 @@ async fn finish(
             };
             ([(header::SET_COOKIE, cookie)], Redirect::to(&target)).into_response()
         }
-        Ok(Ok(Login::NotVerified)) => failure("membership"),
+        Ok(Ok(Login::NotVerified(uid))) => {
+            if auth.devices.verified(uid, None).await.is_err() {
+                return failure("unavailable");
+            }
+            failure("membership")
+        }
         Ok(Ok(Login::NotPersonal)) => failure("personal"),
         Ok(Err(e)) => {
             eprintln!("GitHub login failed during {e}");

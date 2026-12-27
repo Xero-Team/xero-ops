@@ -50,24 +50,43 @@ Supply `--link-evidence data/github-links.json` to the service. Replace the file
 
 ## Pair the CLI
 
-~~~sh
-xero-ops login --server https://ops.example.org --open
-xero-ops whoami
-xero-ops spaces
-xero-ops --space personal project list
-xero-ops --space Zero-kernel board Nilix --number 456
-xero-ops --space Xero-Team board zpdf --unlinked --json
-xero-ops --space Zero-kernel plan gantt Nilix --weeks 16
-~~~
+[Install with Homebrew](../README.md#install-the-cli) or put the release executable on your path. Homebrew also provides the shorter `xops` command. Use the HTTPS origin of your own instance. A GitHub deployment can set your personal board as the default at login.
 
-Enter the terminal's eight-character code only at the matching Ops site. If the browser is on a different device, omit `--open` and use the URL shown. The code expires after five minutes. The CLI stores a local session in `$XDG_CONFIG_HOME/xero-ops/cli.json` or `$HOME/.config/xero-ops/cli.json` with owner-only permissions on Unix. Use a separate `--session-file` for each server. HTTPS is required except for loopback. The terminal can also use `XERO_OPS_URL`. The terminal never needs a GitHub client secret.
+```sh
+xops login --server https://ops.example.org --remember --device "Work Mac" --space personal --open
+xops current
+xops spaces
+xops project list
+xops --space Zero-kernel board Nilix --number 456
+xops --space Xero-Team board zpdf --unlinked --json
+xops --space Zero-kernel plan gantt Nilix --weeks 16
+```
 
-The CLI receives the same board access as the account that approved pairing. In GitHub mode, use `--space personal` or `--space ORG` to write. Reads default to your first authorized organization. The explicit flag overrides `XERO_OPS_SPACE`. Use `--space org:NAME` if the organization name is reserved. Upgrade the CLI before editing a multi-board server. In local mode omit this option.
+1. Enter the eight-character code only on the matching Ops site within five minutes. Check the account and device details. If your browser is on another computer, omit `--open` and follow the displayed URL. Never approve an unsolicited code.
+2. On a shared computer omit `--remember`. A temporary CLI login expires with the original browser session deadline. A remembered login has its own fixed lifetime, 30 days by default. Check `xops current` for expiry and [membership requirements](github.md#remembered-devices).
+3. Run `xops logout` to revoke this terminal and remove its local profile. To revoke a lost terminal, open `/cli` in a signed-in browser and confirm removal beside its name. Signing out of the browser leaves remembered terminals connected.
+
+The local profile contains an Ops credential. Keep `$XDG_CONFIG_HOME/xero-ops/cli.json` or `$HOME/.config/xero-ops/cli.json` private. Unix permissions must be owner-only. The profile saves the server address, so the next command can run from any directory. Use a different `--session-file` for each server or account. `--server` and `XERO_OPS_URL` cannot redirect a saved login to another server. Only loopback may use HTTP. No GitHub secret is needed on the client.
+
+### Choose a default workspace
+
+```sh
+xops use Zero-kernel
+xops current --json
+xops plan list Nilix
+xops use personal
+xops --space Xero-Team project list
+xops current
+```
+
+The last command still shows `personal`. For each board command, precedence is `--space`, then `XERO_OPS_SPACE`, then the saved default. `xops spaces` marks the saved board. `xops use` validates the selected board against the current account before saving. `xops use --clear` clears the saved default. If no selector remains, GitHub mode reads the first authorized organization and blocks edits until you choose a board. In local mode omit the selector or use `local`. To select an organization with a reserved name, use `org:NAME`.
+
+Only an explicit `--space` on `login` sets a new default while pairing. Signing in again otherwise preserves your prior selection only when the user and board bindings still match. A denied or renamed board never silently redirects a write to a different board. Run `xops spaces` and choose a new default if the old board is unavailable.
 
 ## Edit projects and plans
 
 ~~~sh
-export XERO_OPS_SPACE=personal
+xero-ops use personal
 xero-ops project add "Demo" --summary "Prepare a beta"
 xero-ops plan add Demo "Review" --start 2027-01-04 --end 2027-01-08 --tentative
 xero-ops plan list Demo --json

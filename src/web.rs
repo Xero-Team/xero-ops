@@ -36,6 +36,9 @@ pub struct Options {
     /// Durable planning data. Defaults to data/workspace.json, or memory in demo mode.
     #[arg(long)]
     workspace: Option<PathBuf>,
+    /// Maximum lifetime of remembered terminals, in days. Use 0 to disable.
+    #[arg(long,default_value_t=30,value_parser=clap::value_parser!(u16).range(0..=90))]
+    device_days: u16,
     /// Optional, dated same-repository GitHub closing-link evidence
     #[arg(long)]
     link_evidence: Option<PathBuf>,
@@ -268,7 +271,7 @@ pub async fn serve(opts: Options) -> Result<()> {
     let listener =
         tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, opts.port)).await?;
     let port = listener.local_addr()?.port();
-    let auth = match (&opts.password_file, &opts.github_config) {
+    let mut auth = match (&opts.password_file, &opts.github_config) {
         (Some(p), None) => session::Auth::new(&opts.user, &private_file(p)?, port, &opts.origins)?,
         (None, Some(p)) => session::Auth::github(p, port, &opts.origins)?,
         _ => anyhow::bail!("choose exactly one authentication provider"),
@@ -297,10 +300,13 @@ pub async fn serve(opts: Options) -> Result<()> {
         );
     }
     let plans = Arc::new(RwLock::new(plan::Store::open(
-        path,
+        path.clone(),
         initial,
         auth.org_ids(),
     )?));
+    Arc::get_mut(&mut auth)
+        .context("auth already in use")?
+        .device_store(path.as_deref(), opts.device_days)?;
     if offline.is_some() {
         views.write().await.feed = relations::Feed::demo();
     } else if !opts.no_board_sync {
