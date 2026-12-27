@@ -35,6 +35,11 @@ struct Flow {
     expires: Instant,
     grant: Option<String>,
 }
+enum Login {
+    Member(Actor),
+    NotVerified,
+    NotPersonal,
+}
 #[derive(Deserialize)]
 struct Grant {
     access_token: String,
@@ -43,6 +48,8 @@ struct Grant {
 struct User {
     id: u64,
     login: String,
+    #[serde(rename = "type")]
+    kind: String,
 }
 #[derive(Deserialize)]
 struct Org {
@@ -115,14 +122,17 @@ impl GitHub {
         format!("{base}{path}")
     }
 
-    fn matches(&self, membership: &Membership) -> bool {
-        membership.state == "active"
-            && self.organizations.iter().any(|(name, &id)| {
-                id == membership.organization.id
-                    && name.eq_ignore_ascii_case(&membership.organization.login)
-            })
+    fn allowed(&self, org: &Org) -> bool {
+        self.organizations
+            .iter()
+            .any(|(name, &id)| id == org.id && name.eq_ignore_ascii_case(&org.login))
     }
-    async fn exchange(&self, code: &str, verifier: &str) -> Result<Option<Actor>> {
+    fn related(&self, org: &Org) -> bool {
+        self.organizations
+            .iter()
+            .any(|(name, &id)| id == org.id || name.eq_ignore_ascii_case(&org.login))
+    }
+    async fn exchange(&self, code: &str, verifier: &str) -> Result<Login> {
         let grant: Grant = collect::json(
             self.http
                 .post(self.url("/login/oauth/access_token", false))
@@ -148,11 +158,16 @@ impl GitHub {
                 .bearer_auth(&grant.access_token)
         };
         let user: User = collect::json(get("/user")).await.context("user lookup")?;
+        if user.kind != "User" {
+            return Ok(Login::NotPersonal);
+        }
         ensure!(
             user.id > 0 && collect::segment(&user.login),
             "unusable identity"
         );
         let mut names = Vec::new();
+        let mut complete = false;
+        let mut conflicting = false;
         for page in 1..=20 {
             let rows: Vec<Membership> = collect::json(get(&format!(
                 "/user/memberships/orgs?state=active&per_page=100&page={page}"
@@ -160,18 +175,57 @@ impl GitHub {
             .await
             .context("membership lookup")?;
             for row in &rows {
-                if self.matches(row) && !names.contains(&row.organization.login) {
-                    names.push(row.organization.login.clone());
+                let org = &row.organization;
+                if self.allowed(org) && row.state == "active" {
+                    if !names.contains(&org.login) {
+                        names.push(org.login.clone());
+                    }
+                } else if self.related(org) {
+                    conflicting = true;
                 }
             }
-            if rows.len() < 100 || !names.is_empty() {
+            complete = rows.len() < 100;
+            if complete || !names.is_empty() {
                 break;
             }
         }
-        if names.is_empty() {
-            return Ok(None);
+        // An App grant can see an empty membership list even for a public member.
+        // Only try public evidence after a complete, successful, non-conflicting read.
+        if names.is_empty() && complete && !conflicting {
+            let path = format!("/users/{}", user.login);
+            for page in 1..=20 {
+                let orgs: Vec<Org> =
+                    collect::json(get(&format!("{path}/orgs?per_page=100&page={page}")))
+                        .await
+                        .context("public membership lookup")?;
+                for org in &orgs {
+                    if self.allowed(org) && !names.contains(&org.login) {
+                        names.push(org.login.clone());
+                    }
+                }
+                if !names.is_empty() || orgs.len() < 100 {
+                    break;
+                }
+            }
+            if !names.is_empty() {
+                // The public endpoint addresses users by handle. Bind it back to
+                // the authenticated numeric ID before granting an Ops session.
+                let owner: User = collect::json(get(&path))
+                    .await
+                    .context("identity recheck")?;
+                ensure!(
+                    owner.kind == "User"
+                        && owner.id == user.id
+                        && owner.login.eq_ignore_ascii_case(&user.login),
+                    "GitHub account changed during verification"
+                );
+                eprintln!("GitHub sign-in verified through public membership");
+            }
         }
-        Ok(Some(Actor {
+        if names.is_empty() {
+            return Ok(Login::NotVerified);
+        }
+        Ok(Login::Member(Actor {
             username: user.login,
             github_id: Some(user.id),
             organizations: names,
@@ -261,6 +315,7 @@ pub(super) async fn start(
         .append_pair("state", &state)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256")
+        .append_pair("prompt", "select_account")
         .append_pair("allow_signup", "false");
     (
         [(
@@ -354,7 +409,7 @@ async fn finish(
     let result =
         tokio::time::timeout(Delay::from_secs(17), gh.exchange(&code, &flow.verifier)).await;
     let mut response = match result {
-        Ok(Ok(Some(actor))) => {
+        Ok(Ok(Login::Member(actor))) => {
             let Ok(cookie) = auth.issue(origin, &headers, actor, auth.lifetime()).await else {
                 return failure("unavailable");
             };
@@ -365,7 +420,8 @@ async fn finish(
             };
             ([(header::SET_COOKIE, cookie)], Redirect::to(&target)).into_response()
         }
-        Ok(Ok(None)) => failure("membership"),
+        Ok(Ok(Login::NotVerified)) => failure("membership"),
+        Ok(Ok(Login::NotPersonal)) => failure("personal"),
         Ok(Err(e)) => {
             eprintln!("GitHub login failed during {e}");
             failure("unavailable")

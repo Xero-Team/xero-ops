@@ -1,7 +1,7 @@
 use super::*;
 use axum::{
     body::{to_bytes, Body},
-    extract::Form,
+    extract::{Form, Query},
     http::request::Builder,
 };
 use reqwest::Url;
@@ -25,18 +25,67 @@ async fn memberships(headers: HeaderMap) -> Response {
         "Bearer invited" => ("pending", "Alpha", 41),
         "Bearer renamed" => ("active", "Elsewhere", 41),
         "Bearer duplicate" => ("active", "Alpha", 98),
+        "Bearer limited" => ("active", "Other", 100),
+        "Bearer capped" => {
+            return Json(json!(vec![
+                json!({"state":"active","organization":{"login":"Other","id":100}});
+                100
+            ]))
+            .into_response()
+        }
         "Bearer unavailable" => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         _ => return Json(json!([])).into_response(),
     };
     Json(json!([{"state":state,"organization":{"login":name,"id":id}}])).into_response()
 }
+async fn profile(headers: HeaderMap) -> Json<Value> {
+    let kind = match headers[header::AUTHORIZATION].to_str().unwrap() {
+        "Bearer bot" => "Bot",
+        "Bearer team" => "Organization",
+        _ => "User",
+    };
+    Json(json!({"id":11,"login":"tester","type":kind}))
+}
+async fn public_memberships(
+    headers: HeaderMap,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> Response {
+    assert_eq!(query["per_page"], "100");
+    let orgs = match headers[header::AUTHORIZATION].to_str().unwrap() {
+        "Bearer outsider" => json!([]),
+        "Bearer wrong-id" => json!([{"login":"Alpha","id":88}]),
+        "Bearer wrong-name" => json!([{"login":"Other","id":41}]),
+        "Bearer error" => return StatusCode::FORBIDDEN.into_response(),
+        "Bearer malformed" => json!([{"id":41}]),
+        "Bearer later" if query["page"] == "1" => {
+            json!(vec![json!({"login":"Other","id":50}); 100])
+        }
+        "Bearer later" => {
+            assert_eq!(query["page"], "2");
+            json!([{"login":"BETA","id":42}])
+        }
+        "Bearer alpha" | "Bearer beta" => return StatusCode::BAD_REQUEST.into_response(),
+        // Contradictory or failed private checks must never be overridden by this result.
+        _ => json!([{"login":"alpha","id":41},{"login":"Beta","id":42}]),
+    };
+    Json(orgs).into_response()
+}
+async fn recheck(headers: HeaderMap) -> Response {
+    let (id, login, kind) = match headers[header::AUTHORIZATION].to_str().unwrap() {
+        "Bearer recycled" => (10, "tester", "User"),
+        "Bearer changed" => (11, "different", "User"),
+        "Bearer nonuser" => (11, "tester", "Bot"),
+        "Bearer lost" => return StatusCode::NOT_FOUND.into_response(),
+        _ => (11, "Tester", "User"),
+    };
+    Json(json!({"id":id,"login":login,"type":kind})).into_response()
+}
 async fn mock() -> (Router, tokio::task::JoinHandle<()>) {
     let api = Router::new()
         .route("/login/oauth/access_token", post(exchange))
-        .route(
-            "/user",
-            get(|| async { Json(json!({"id":11,"login":"tester"})) }),
-        )
+        .route("/user", get(profile))
+        .route("/users/tester/orgs", get(public_memberships))
+        .route("/users/tester", get(recheck))
         .route("/user/memberships/orgs", get(memberships));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -99,6 +148,7 @@ async fn begin(app: &Router, base: &str) -> (String, String) {
     assert_eq!(url.origin().ascii_serialization(), "https://github.com");
     let args = url.query_pairs().collect::<BTreeMap<_, _>>();
     assert_eq!(args["code_challenge_method"], "S256");
+    assert_eq!(args["prompt"], "select_account");
     assert_eq!(args["code_challenge"].len(), 43);
     assert!(!args.contains_key("scope") && !args.contains_key("client_secret"));
     (args["state"].to_string(), bind)
@@ -124,6 +174,9 @@ async fn both_memberships_allowed_outsiders_and_failures_denied() {
         ("duplicate", "/login?error=membership"),
         ("outsider", "/login?error=membership"),
         ("unavailable", "/login?error=unavailable"),
+        ("bot", "/login?error=personal"),
+        ("team", "/login?error=personal"),
+        ("capped", "/login?error=membership"),
     ] {
         let (state, bind) = begin(&app, SITE).await;
         let path = format!("/auth/github/callback?state={state}&code={code}");
@@ -155,6 +208,56 @@ async fn both_memberships_allowed_outsiders_and_failures_denied() {
             call().await.headers()[header::LOCATION],
             "/login?error=invalid"
         );
+    }
+    job.abort();
+}
+#[tokio::test]
+async fn missing_app_memberships_use_public_orgs_bound_to_the_same_person() {
+    let (app, job) = mock().await;
+    for (code, expected) in [
+        ("empty", json!(["alpha", "Beta"])),
+        ("limited", json!(["alpha", "Beta"])),
+        ("later", json!(["BETA"])),
+    ] {
+        let (state, bind) = begin(&app, SITE).await;
+        let path = format!("/auth/github/callback?state={state}&code={code}");
+        let res = send(&app, target(&path, SITE).header(header::COOKIE, bind), "").await;
+        assert_eq!(res.headers()[header::LOCATION], "/board#project/1");
+        let info = send(
+            &app,
+            target("/api/session", SITE).header(header::COOKIE, cookie(&res)),
+            "",
+        )
+        .await;
+        let actor = body(info).await;
+        assert_eq!(actor["github_id"], 11);
+        assert_eq!(actor["username"], "tester");
+        assert_eq!(actor["organizations"], expected);
+    }
+    job.abort();
+}
+#[tokio::test]
+async fn mismatches_and_lookup_failures_do_not_grant_a_session() {
+    let (app, job) = mock().await;
+    for (code, reason) in [
+        ("wrong-id", "membership"),
+        ("wrong-name", "membership"),
+        ("recycled", "unavailable"),
+        ("changed", "unavailable"),
+        ("nonuser", "unavailable"),
+        ("lost", "unavailable"),
+        ("malformed", "unavailable"),
+        ("error", "unavailable"),
+    ] {
+        let (state, bind) = begin(&app, SITE).await;
+        let path = format!("/auth/github/callback?state={state}&code={code}");
+        let res = send(&app, target(&path, SITE).header(header::COOKIE, bind), "").await;
+        assert_eq!(
+            res.headers()[header::LOCATION],
+            format!("/login?error={reason}")
+        );
+        assert_eq!(res.headers().get_all(header::SET_COOKIE).iter().count(), 1);
+        assert_eq!(cookie(&res), "__Host-xero_login=");
     }
     job.abort();
 }

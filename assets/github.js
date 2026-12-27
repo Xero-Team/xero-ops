@@ -12,8 +12,12 @@ try {
 const t = (cn, en) => (zh ? cn : en);
 const messages = {
   membership: [
-    '这个账号没有可核实的组织成员资格。请检查 GitHub 账号和邀请状态。',
-    'No active membership was found. Check your GitHub account and invitations.',
+    'GitHub 未能确认该账号的成员资格。请重新选择账号。如果你已加入组织，请让管理员核对应用的成员读取权限。',
+    'GitHub could not confirm membership. Choose your account again. If you have joined, ask an admin to check the app’s member access.',
+  ],
+  personal: [
+    '请选择已加入组织的 GitHub 个人账号。机器人和组织账号无法登录。',
+    'Choose your personal GitHub account. Bot and organization accounts cannot sign in.',
   ],
   invalid: [
     '登录请求已失效，请从此页面重试。',
@@ -38,8 +42,8 @@ function render() {
   );
   el('heading').textContent = t('成员登录', 'Member sign-in');
   el('hint').textContent = t(
-    '使用 GitHub 账号进入 Xero Ops。',
-    'Use your GitHub account to access Xero Ops.',
+    '请选择你的 GitHub 个人账号。授权页里的应用名称代表登录服务。',
+    'Choose your personal GitHub account. The app name identifies the sign-in service.',
   );
   el('membership').textContent = ready
     ? t(
@@ -52,7 +56,9 @@ function render() {
   el('submit').disabled = busy;
   el('submit-label').textContent = busy
     ? t('正在跳转', 'Redirecting')
-    : t('使用 GitHub 登录', 'Continue with GitHub');
+    : ['membership', 'personal'].includes(error)
+      ? t('重新选择 GitHub 账号', 'Choose a GitHub account')
+      : t('使用 GitHub 登录', 'Continue with GitHub');
   el('error').hidden = !error;
   el('error').textContent = error ? t(...messages[error]) : '';
   const msg = query.has('expired')

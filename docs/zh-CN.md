@@ -14,6 +14,8 @@ Xero Ops 把项目规划、GitHub 关联看板和发布验收放进一个自托�
 
 团队部署建议使用 [GitHub App 登录](github.md)。保留现有回调，新增 `https://ops.example.org/auth/github/callback` 并换成自己的域名。参照 [示例](../examples/github.toml) 配置 Client ID、单独保存的 Client secret、组织名称与数字 ID。启动参数用 `--github-config` 替换 `--password-file`，并配置相同的 HTTPS `--origin`。只有任一允许组织的有效成员能登录。成员在登录时核验，会话最长一小时，所有成员都可以编辑整个工作区。
 
+授权页显示的是请求授权的应用名。请在 GitHub 账号选择器里使用加入组织的个人账号。Ops 先核对有效成员列表。列表完整返回却没有匹配项、且没有冲突时，再核对 GitHub 的公开成员记录，并重新验证个人账号数字 ID。组织名和组织 ID 必须同时匹配。私密成员关系仍需应用有权读取。如果遇到拒绝，先确认账号和邀请状态，再由组织管理员核对安装权限。
+
 ~~~sh
 xero-ops login --server https://ops.example.org --open
 xero-ops board Nilix --number 456

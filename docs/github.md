@@ -18,15 +18,23 @@ xero-ops serve --config examples/projects.toml \
   --workspace data/workspace.json
 ~~~
 
-If you reuse an App with broader permissions, GitHub can display its existing permissions during authorization. Ops uses the user grant for two reads, the authenticated profile and [active organization memberships](https://docs.github.com/en/rest/orgs/members#list-organization-memberships-for-the-authenticated-user). It drops the user token after the check. It does not request the App private key, change App permissions or authorize a terminal on GitHub. Review [the GitHub App web flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) before selecting an App.
+If you reuse an App with broader permissions, GitHub can display its existing permissions during authorization. The app name on that screen identifies the service requesting authorization. Choose the **personal GitHub account** that belongs to an allowed organization. Ops uses the grant for identity and membership reads and drops the user token after the check. It does not request the App private key, change App permissions or authorize a terminal on GitHub. Review [the GitHub App web flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) before selecting an App.
+
+## How membership is verified
+
+1. GitHub displays its account picker. Ops reads the authenticated user and accepts only a personal account (GitHub type `User`). The numeric ID and login come from GitHub.
+2. Ops checks [active organization memberships](https://docs.github.com/en/rest/orgs/members#list-organization-memberships-for-the-authenticated-user). Both the numeric ID and organization name must match the same allowlist entry.
+3. An App grant may return a successful list with no matching organization. After a complete read without conflicting membership evidence, Ops also checks the account’s [public organization memberships](https://docs.github.com/en/rest/orgs/orgs#list-organizations-for-a-user). It applies the same organization ID and name checks, then verifies that the handle still belongs to the authenticated numeric user ID before issuing a session.
+
+A private membership must be visible in the authorized response. If a member is denied, check the selected personal account and accepted invitation, then inspect the App installation and organization member visibility with an admin. Changing the visibility of a person's membership is optional. Ops makes no changes to GitHub permissions. Failed lookups, pending invitations and conflicting IDs cannot be used for entry.
 
 ## Session behavior
 
 - Each flow has a random state, a browser-bound cookie and an S256 PKCE challenge. The state expires in ten minutes and is consumed once. An additional registered private origin can finish via a one-use handle valid for 45 seconds. The OAuth code stays on the public callback.
-- The account must have at least one **active** membership whose organization ID and login match the allowlist. Pending invitations, lookup errors and mismatched IDs grant no access. The scan stops after twenty pages of 100 memberships or the first page with a match.
+- Each membership lookup reads at most twenty pages of 100 entries. A page with a match ends the search. An incomplete primary scan cannot trigger public verification.
 - Membership is checked at sign-in. An existing session can survive removal from an organization for up to one hour. Restart the process to revoke all sessions immediately. Changing the secret file also requires a restart.
 - The CLI pairs through a separate five-minute code and receives an origin-bound Ops session. It cannot approve other terminals or outlive the authorizing session's original expiry. Browser and CLI logout are independent. Run `xero-ops logout` on each paired terminal.
-- Validate a membership change with a new sign-in. If a legitimate member is denied, check the account, active invitation status, organization IDs, installation policy and availability of the membership endpoint. Keep login restricted until the lookup succeeds.
+- Validate a membership change with a new sign-in.
 
 ## Proxy settings
 
