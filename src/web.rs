@@ -135,11 +135,15 @@ async fn readiness(State(s): State<Shared>) -> Response {
     }
 }
 
+fn versioned(html: &str) -> String {
+    html.replace("{{version}}", env!("CARGO_PKG_VERSION"))
+}
+
 fn routes(s: Shared, auth: Arc<session::Auth>, plans: planning::Plans) -> Router {
     let protected = Router::new()
         .route(
             "/",
-            get(|| async { Html(include_str!("../assets/index.html")) }),
+            get(|| async { Html(versioned(include_str!("../assets/index.html"))) }),
         )
         .route(
             "/app.css",

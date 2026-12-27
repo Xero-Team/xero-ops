@@ -6,6 +6,10 @@ With GitHub sign-in, **Personal** holds your projects. In Ops, only your account
 
 The board switcher is available in Planning and Board. The editor shows the audience before you save. A link such as `/plans?space=org:Zero-kernel#project/1` keeps its board through sign-in. A personal link resolves to the recipient’s own board. The application checks board access on each request. Personal and organization boards have independent project IDs, revisions, history and task links. Release checks list the authorized organizations’ configured projects. They do not use the planning board as a filter.
 
+Selecting a board keeps the current view on screen until the new one is ready. If the request fails, the current board and filters stay in place. Select the destination again to retry. A successful switch clears the old filters and keeps your Gantt or List preference. Browser Back and Forward also work.
+
+The first page includes just the selected board. Hovering or focusing a tab can start one read of that board, held in page memory for up to two seconds. Only versioned scripts and styles are eligible for the browser HTTP cache. Pages and API responses use `no-store`.
+
 ## Start in the browser
 
 Use **Planning** to add a project. An optional GitHub repository supplies public metadata for the board. An optional public GitHub Markdown link can supply the default import source. A planning project lives in Ops. Adding one preserves GitHub settings and existing release rules.

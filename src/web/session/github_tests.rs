@@ -542,3 +542,106 @@ async fn board_selection_survives_login_and_is_checked_for_every_read_and_write(
     }
     job.abort();
 }
+
+async fn initial_page(app: &Router, path: &str, user: &str) -> Value {
+    let res = send(app, target(path, SITE).header(header::COOKIE, user), "").await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+    let html =
+        String::from_utf8(to_bytes(res.into_body(), 512_000).await.unwrap().to_vec()).unwrap();
+    assert!(!html.contains(user.split_once('=').unwrap().1));
+    assert!(html.contains(concat!("/session.js?v=", env!("CARGO_PKG_VERSION"))));
+    assert_eq!(html.matches("</template>").count(), 1);
+    let (_, tail) = html.split_once(r#"<template id="initial-space">"#).unwrap();
+    let (payload, _) = tail.split_once("</template>").unwrap();
+    assert!(!payload.contains(['<', '>', '&']));
+    serde_json::from_str(payload).unwrap()
+}
+
+#[tokio::test]
+async fn first_paint_uses_the_same_board_and_identity_as_the_api() {
+    let (app, job) = mock_with(true).await;
+    let both = cookie(&direct_login(&app, "both").await);
+    let teammate = cookie(&direct_login(&app, "second").await);
+    let name = "Private draft </template> & <Q1> {{version}}";
+    let edit = json!({"revision":0,"command":{"op":"create_project","fields":{"name":name}}});
+    let saved = send(
+        &app,
+        post_at("/api/workspace?space=personal", SITE)
+            .header(header::COOKIE, &both)
+            .header(spaces::HEADER, "user-11"),
+        &edit.to_string(),
+    )
+    .await;
+    assert_eq!(saved.status(), 200);
+    for (page, endpoint) in [("/plans", "/api/workspace"), ("/board", "/api/board")] {
+        let mine = initial_page(&app, &format!("{page}?space=personal"), &both).await;
+        let snapshot = send(
+            &app,
+            target(&format!("{endpoint}?space=personal"), SITE).header(header::COOKIE, &both),
+            "",
+        )
+        .await;
+        assert_eq!(mine["binding"], "user-11");
+        assert_eq!(mine["session"]["username"], "tester");
+        assert_eq!(mine["data"]["projects"][0]["name"], name);
+        assert_eq!(mine["data"], body(snapshot).await);
+        let other = initial_page(&app, &format!("{page}?space=personal"), &teammate).await;
+        assert_eq!(other["binding"], "user-12");
+        assert_eq!(other["data"]["projects"], json!([]));
+        let team = initial_page(&app, &format!("{page}?space=org%3ABeta"), &both).await;
+        assert_eq!(team["binding"], "user-11.org-42");
+        assert_eq!(team["data"]["projects"][0]["repo"], "Beta/second");
+        assert!(!team.to_string().contains("Private draft"));
+        for query in [
+            "space=org:Beta",
+            "space=personal&space=org:Alpha",
+            "space=unknown",
+        ] {
+            let denied = initial_page(&app, &format!("{page}?{query}"), &teammate).await;
+            assert!(denied["binding"].is_null() && denied["data"].is_null());
+            assert!(!denied.to_string().contains("Beta/second"));
+        }
+    }
+    job.abort();
+}
+
+#[tokio::test]
+async fn only_versioned_static_files_can_be_cached_after_login() {
+    let (app, job) = mock_with(true).await;
+    let user = cookie(&direct_login(&app, "both").await);
+    let version = env!("CARGO_PKG_VERSION");
+    for path in [
+        "/app.css",
+        "/session.js",
+        "/plans.js",
+        "/plans.css",
+        "/board.js",
+        "/board.css",
+        "/app.js",
+    ] {
+        let url = format!("{path}?v={version}");
+        let guest = send(&app, target(&url, SITE), "").await;
+        assert_eq!(guest.status(), 401);
+        assert_eq!(guest.headers()[header::CACHE_CONTROL], "no-store");
+        let asset = send(&app, target(&url, SITE).header(header::COOKIE, &user), "").await;
+        assert_eq!(asset.status(), 200);
+        assert_eq!(
+            asset.headers()[header::CACHE_CONTROL],
+            "private, max-age=86400, immutable"
+        );
+    }
+    for path in [
+        "/",
+        "/board",
+        "/plans",
+        "/api/board",
+        "/api/workspace",
+        "/api/session",
+    ] {
+        let url = format!("{path}?v={version}");
+        let res = send(&app, target(&url, SITE).header(header::COOKIE, &user), "").await;
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+    }
+    job.abort();
+}

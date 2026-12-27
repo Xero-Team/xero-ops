@@ -1071,7 +1071,7 @@ body:has(dialog[open]) {
   flex-wrap: wrap;
   justify-content: space-between;
 }
-#space-strip:not([hidden]) + .heading {
+#space-strip:not([hidden]) ~ #space-view .heading {
   margin-top: 24px;
 }
 .space-tabs {
@@ -1093,6 +1093,36 @@ body:has(dialog[open]) {
   padding: 9px 15px;
   border-radius: 9px;
   color: #436058;
+}
+#space-loader {
+  margin: 32px 0;
+  color: #526c60;
+}
+.space-tab[aria-busy] {
+  position: relative;
+  background: #fff;
+  cursor: progress;
+}
+.space-tab[aria-busy]::after {
+  content: '';
+  position: absolute;
+  inset: auto 14px 3px;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .space-tab[aria-busy]::after {
+    animation: switching 0.7s ease-in-out infinite alternate;
+  }
+  @keyframes switching {
+    from {
+      transform: scaleX(0.35);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
 }
 .space-tab:hover {
   background: #f9fcf8;

@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="color-scheme" content="light" />
     <title>Xero Ops · Release desk</title>
-    <link rel="stylesheet" href="/app.css" />
-    <script src="/session.js" defer></script>
-    <script src="/app.js" defer></script>
+    <link rel="stylesheet" href="/app.css?v={{version}}" />
+    <script src="/session.js?v={{version}}" defer></script>
+    <script src="/app.js?v={{version}}" defer></script>
   </head>
   <body>
     <header>
@@ -61,7 +61,7 @@
       <div id="warning" role="status" hidden></div>
       <nav id="projects" aria-label="Projects"></nav>
       <div id="board" aria-live="polite"></div>
-      <footer><span>Xero Ops / v0.3.0</span><span id="footer"></span></footer>
+      <footer><span>Xero Ops / v{{version}}</span><span id="footer"></span></footer>
     </main>
   </body>
 </html>

@@ -5,11 +5,11 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="color-scheme" content="light" />
     <title>Xero Ops · 关联看板</title>
-    <link rel="stylesheet" href="/app.css" />
-    <script src="/session.js" defer></script>
-    <link rel="stylesheet" href="/plans.css" />
-    <link rel="stylesheet" href="/board.css" />
-    <script src="/board.js" defer></script>
+    <link rel="stylesheet" href="/app.css?v={{version}}" />
+    <script src="/session.js?v={{version}}" defer></script>
+    <link rel="stylesheet" href="/plans.css?v={{version}}" />
+    <link rel="stylesheet" href="/board.css?v={{version}}" />
+    <script src="/board.js?v={{version}}" defer></script>
   </head>
   <body>
     <header>
@@ -49,32 +49,38 @@
     </header>
     <main class="wrap">
       <div id="space-strip" hidden></div>
-      <section class="heading">
-        <div>
-          <div class="kicker">OPERATIONS / 03</div>
-          <h1 id="title">关联看板</h1>
-          <p id="time" class="muted"></p>
-        </div>
-        <div class="actions">
-          <a class="btn" id="add-project" href="/plans#new-project">新建项目</a>
-          <a class="btn" id="roadmap" href="/plans">查看甘特图 ↗</a>
-          <button type="button" class="btn solid" id="refresh">刷新</button>
-        </div>
-      </section>
-      <div id="warning" role="status" hidden></div>
-      <section id="first-project" hidden></section>
-      <section id="insights" aria-label="GitHub overview"></section>
-      <div class="filters">
-        <select id="project"></select
-        ><select id="status"></select>
-        <select id="task-filter"></select>
-        <input type="search" id="search" maxlength="144" placeholder="搜索计划、Issue 或 PR" />
-        <button type="button" id="clear">重置</button>
+      <div id="space-loader" role="status">
+        <span>正在载入看板…</span>
+        <noscript>请启用 JavaScript 后重新打开。</noscript>
       </div>
-      <div id="subline"><span id="found" role="status"></span><span id="origin"></span></div>
-      <div id="lanes"></div>
-      <section id="sources"></section>
-      <footer><span>Xero Ops / v0.3.0</span><span id="footer"></span></footer>
+      <div id="space-view" hidden>
+        <section class="heading">
+          <div>
+            <div class="kicker">OPERATIONS / 03</div>
+            <h1 id="title">关联看板</h1>
+            <p id="time" class="muted"></p>
+          </div>
+          <div class="actions">
+            <a class="btn" id="add-project" href="/plans#new-project">新建项目</a>
+            <a class="btn" id="roadmap" href="/plans">查看甘特图 ↗</a>
+            <button type="button" class="btn solid" id="refresh">刷新</button>
+          </div>
+        </section>
+        <div id="warning" role="status" hidden></div>
+        <section id="first-project" hidden></section>
+        <section id="insights" aria-label="GitHub overview"></section>
+        <div class="filters">
+          <select id="project"></select
+          ><select id="status"></select>
+          <select id="task-filter"></select>
+          <input type="search" id="search" maxlength="144" placeholder="搜索计划、Issue 或 PR" />
+          <button type="button" id="clear">重置</button>
+        </div>
+        <div id="subline"><span id="found" role="status"></span><span id="origin"></span></div>
+        <div id="lanes"></div>
+        <section id="sources"></section>
+        <footer><span>Xero Ops / v{{version}}</span><span id="footer"></span></footer>
+      </div>
     </main>
     <dialog id="link-sheet" aria-labelledby="link-title">
       <form id="link-form">
@@ -99,5 +105,6 @@
         </div>
       </form>
     </dialog>
+    <template id="initial-space"><!--initial--></template>
   </body>
 </html>

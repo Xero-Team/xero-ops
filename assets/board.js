@@ -7,7 +7,6 @@ const panel = byId('link-sheet'),
   choice = byId('plan-choice');
 let data,
   target,
-  fetching = false,
   writing = false,
   refreshed = 0;
 const isOpen = (e) => ['open', 'draft'].includes(e.state);
@@ -36,7 +35,7 @@ const basisText = (b) =>
     manual: t('手动绑定', 'Linked'),
   })[b];
 const stamp = (v) =>
-  new Date(v).toLocaleString(zh ? 'zh-CN' : 'en', {
+  formatDate('stamp', new Date(v), {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
@@ -325,7 +324,11 @@ function draw() {
     el.hidden = empty;
   const intro = byId('first-project');
   intro.hidden = !empty;
+  intro.replaceChildren();
   if (empty) {
+    for (const id of ['insights', 'found', 'origin', 'lanes', 'sources'])
+      byId(id).replaceChildren();
+    byId('connection').className = '';
     const create = node('a', 'btn solid', t('＋ 新建项目', '＋ New project'));
     create.href = spacePath('/plans#new-project');
     const title = personalBoard()
@@ -467,6 +470,7 @@ function openLink(p, e, card) {
 byId('link-form').onsubmit = async (event) => {
   event.preventDefault();
   if (writing || !choice.value) return;
+  spaceNav.cancel();
   writing = true;
   byId('confirm').disabled = true;
   try {
@@ -474,10 +478,7 @@ byId('link-form').onsubmit = async (event) => {
       cache: 'no-store',
       signal: AbortSignal.timeout(14000),
     });
-    if (current.status === 401) {
-      leave('expired');
-      return;
-    }
+    if (leaving) return;
     if (!current.ok) throw new Error();
     const w = await current.json(),
       it = w.tasks.find((i) => i.id === Number(choice.value) && i.project === target.pid);
@@ -495,14 +496,13 @@ byId('link-form').onsubmit = async (event) => {
       body: JSON.stringify({ revision: w.revision, command: { op: 'update_task', id, item } }),
       signal: AbortSignal.timeout(16000),
     });
-    if (res.status === 401) {
-      leave('expired');
-      return;
-    }
+    if (leaving) return;
     if (!res.ok) throw new Error();
     panel.close();
+    writing = false;
     await load();
   } catch {
+    if (leaving) return;
     byId('validation').hidden = false;
     byId('validation').textContent = t(
       '未确认保存。请先刷新，并检查计划是否已达到 32 个关联上限。',
@@ -510,7 +510,7 @@ byId('link-form').onsubmit = async (event) => {
     );
   } finally {
     writing = false;
-    byId('confirm').disabled = false;
+    if (!leaving) byId('confirm').disabled = false;
   }
 };
 byId('close').onclick = byId('cancel').onclick = () => {
@@ -519,53 +519,38 @@ byId('close').onclick = byId('cancel').onclick = () => {
 panel.oncancel = (e) => {
   if (writing) e.preventDefault();
 };
-async function load() {
-  if (fetching || panel.open || leaving) return;
-  fetching = true;
-  byId('refresh').disabled = true;
-  try {
-    const res = await spaceFetch('/api/board', { cache: 'no-store', signal: AbortSignal.timeout(15000) });
-    if (res.status === 401) {
-      leave('expired');
-      return;
-    }
-    if (!res.ok) throw new Error();
-    const initial = !data,
-      next = await res.json();
-    if (leaving || panel.open) return;
-    data = next;
-    refreshed = Date.now();
-    render();
-    const match = /^#project\/(\d+)$/.exec(location.hash);
-    if (initial && match && data.projects.some((p) => p.id === Number(match[1]))) {
-      project.value = match[1];
+function showBoard(next, first, changed) {
+  if (changed) {
+    project.value = statusFilter.value = taskFilter.value = search.value = '';
+    target = undefined;
+    choice.replaceChildren();
+    byId('subject').textContent = '';
+    byId('validation').textContent = '';
+    byId('create-linked').removeAttribute('href');
+  }
+  data = next;
+  refreshed = Date.now();
+  render();
+  if (!first) return;
+  const match = /^#project\/(\d+)$/.exec(location.hash);
+  if (match && data.projects.some((p) => p.id === Number(match[1]))) {
+    project.value = match[1];
+    setPlans();
+    draw();
+  }
+  const task = /^#task\/(\d+)$/.exec(location.hash);
+  if (task) {
+    const active = data.projects.find((p) => Object.hasOwn(p.plans, task[1]));
+    if (active) {
+      project.value = active.id;
       setPlans();
+      taskFilter.value = task[1];
       draw();
     }
-    const task = /^#task\/(\d+)$/.exec(location.hash);
-    if (initial && task) {
-      const active = data.projects.find((p) => Object.hasOwn(p.plans, task[1]));
-      if (active) {
-        project.value = active.id;
-        setPlans();
-        taskFilter.value = task[1];
-        draw();
-      }
-    }
-  } catch {
-    if (!leaving) {
-      warn(
-        t(
-          '未能刷新，请检查连接。保留上次获取的内容。',
-          'Refresh failed. Showing the last available snapshot.',
-        ),
-      );
-      byId('connection').textContent = t('未同步', 'Offline');
-    }
-  } finally {
-    fetching = false;
-    if (!leaving) byId('refresh').disabled = false;
   }
+}
+function load() {
+  return spaceNav.reload();
 }
 project.onchange = () => {
   if (!data) return;
@@ -590,5 +575,4 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => {
   if (!document.hidden) load();
 }, 120000);
-render();
-load();
+spaceNav = mountSpace('/api/board', () => writing || panel.open, showBoard, warn);

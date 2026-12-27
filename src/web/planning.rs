@@ -96,28 +96,75 @@ pub(super) async fn refresh(
     }
 }
 
+async fn relationships(plans: &Plans, views: &Shared, space: &Space) -> Result<relations::Board> {
+    let workspace = plans.read().await.read(space);
+    let feed = views.read().await.feed.clone();
+    Ok(tokio::task::spawn_blocking(move || relations::Board::build(&workspace, &feed)).await?)
+}
+
 async fn board(
     State((plans, views)): State<(Plans, Shared)>,
     Extension(space): Extension<Space>,
 ) -> Response {
-    let workspace = plans.read().await.read(&space);
-    let feed = views.read().await.feed.clone();
-    match tokio::task::spawn_blocking(move || {
-        Json(relations::Board::build(&workspace, &feed)).into_response()
-    })
-    .await
-    {
-        Ok(view) => view,
+    match relationships(&plans, &views, &space).await {
+        Ok(view) => Json(view).into_response(),
         Err(_) => problem(StatusCode::SERVICE_UNAVAILABLE, "could_not_read"),
     }
+}
+
+// Send only the selected space with the authenticated document. Encode text
+// delimiters before placing JSON in an inert template, including user notes.
+fn first_paint<T: Serialize>(
+    html: &str,
+    access: &session::PageAccess,
+    data: Option<T>,
+) -> Response {
+    #[derive(Serialize)]
+    struct Initial<'a, T> {
+        session: &'a serde_json::Value,
+        binding: Option<&'a str>,
+        data: Option<T>,
+    }
+    let initial = Initial {
+        session: &access.info,
+        binding: access.selected.as_ref().map(|s| s.binding.as_str()),
+        data,
+    };
+    let Ok(json) = serde_json::to_string(&initial) else {
+        return problem(StatusCode::SERVICE_UNAVAILABLE, "could_not_read");
+    };
+    let escaped = json
+        .replace('&', r"\u0026")
+        .replace('<', r"\u003c")
+        .replace('>', r"\u003e");
+    Html(versioned(html).replacen("<!--initial-->", &escaped, 1)).into_response()
+}
+
+async fn plans_page(
+    State(plans): State<Plans>,
+    Extension(access): Extension<session::PageAccess>,
+) -> Response {
+    let initial = match &access.selected {
+        Some(s) => Some(plans.read().await.read(&s.space)),
+        None => None,
+    };
+    first_paint(include_str!("../../assets/plans.html"), &access, initial)
+}
+
+async fn board_page(
+    State((plans, views)): State<(Plans, Shared)>,
+    Extension(access): Extension<session::PageAccess>,
+) -> Response {
+    let initial = match &access.selected {
+        Some(s) => relationships(&plans, &views, &s.space).await.ok(),
+        None => None,
+    };
+    first_paint(include_str!("../../assets/board.html"), &access, initial)
 }
 pub(super) fn routes(plans: Plans, views: Shared) -> Router {
     Router::new()
         .route("/api/workspace", post(mutate).get(snapshot))
-        .route(
-            "/plans",
-            get(|| async { Html(include_str!("../../assets/plans.html")) }),
-        )
+        .route("/plans", get(plans_page))
         .route(
             "/plans.js",
             get(|| async {
@@ -154,10 +201,7 @@ pub(super) fn routes(plans: Plans, views: Shared) -> Router {
         .merge(
             Router::new()
                 .route("/api/board", get(board))
-                .route(
-                    "/board",
-                    get(|| async { Html(include_str!("../../assets/board.html")) }),
-                )
+                .route("/board", get(board_page))
                 .route(
                     "/board.js",
                     get(|| async {

@@ -7,8 +7,7 @@ const now = new Date();
 const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / DAY;
 const monday = (d) => d - ((new Date(d * DAY).getUTCDay() + 6) % 7);
 const short = (d) => iso(d).slice(5).replace('-', '/');
-const month = (d) =>
-  new Date(d * DAY).toLocaleDateString(zh ? 'zh-CN' : 'en', { month: 'short', timeZone: 'UTC' });
+const month = (d) => formatDate('month', d * DAY, { month: 'short', timeZone: 'UTC' });
 const taskDate = (it) => (it.milestone ? it.start : it.start + ' – ' + it.end);
 const statusText = (s) =>
   ({
@@ -49,8 +48,7 @@ const panel = byId('panel'),
 const projectFilter = byId('project'),
   statusFilter = byId('status'),
   search = byId('search');
-let taskIndex = new Map(),
-  reading = false;
+let taskIndex = new Map();
 const projectById = (id) => board.projects.find((p) => p.id === Number(id));
 const currentProject = () => projectById(projectFilter.value);
 function announce(text) {
@@ -198,7 +196,7 @@ function summary(items, groups) {
     t(' 项为建议排期', ' suggested dates') +
     '  ·  ' +
     t('更新于 ', 'Refreshed ') +
-    new Date(refreshed).toLocaleTimeString(zh ? 'zh-CN' : 'en', { hour: '2-digit', minute: '2-digit' });
+    formatDate('time', refreshed, { hour: '2-digit', minute: '2-digit' });
 }
 function period(items) {
   let start = anchor,
@@ -942,6 +940,7 @@ const errors = {
 };
 async function submit(command) {
   if (pending || leaving) return;
+  spaceNav.cancel();
   pending = true;
   validation('');
   byId('panel-actions')
@@ -956,16 +955,16 @@ async function submit(command) {
       body: JSON.stringify({ revision: board.revision, command }),
       signal: AbortSignal.timeout(18000),
     });
-    if (response.status === 401) {
-      leave('expired');
-      return;
-    }
+    if (leaving) return;
     if (!response.ok) {
       const code = (await response.json().catch(() => ({}))).error;
       validation(
         Object.hasOwn(errors, code)
           ? t(...errors[code])
-          : t('未保存。请检查字段及服务状态。', 'Could not save. Check the fields and service status.'),
+          : t(
+              '未保存。请检查字段及服务状态。',
+              'Could not save. Check the fields and service status.',
+            ),
       );
       return;
     }
@@ -992,18 +991,22 @@ async function submit(command) {
         ?.scrollIntoView({ block: 'nearest' });
     announce(t('已保存', 'Saved') + ' · r' + board.revision);
   } catch {
-    validation(t('连接中断。请刷新确认保存结果。', 'Connection lost. Refresh to verify the result.'));
+    if (leaving) return;
+    validation(
+      t('连接中断。请刷新确认保存结果。', 'Connection lost. Refresh to verify the result.'),
+    );
   } finally {
     pending = false;
-    byId('panel-actions')
-      .querySelectorAll('button')
-      .forEach((b) => {
-        b.disabled = false;
-      });
+    if (!leaving)
+      byId('panel-actions')
+        .querySelectorAll('button')
+        .forEach((b) => {
+          b.disabled = false;
+        });
   }
 }
 function deepLink() {
-  if (!board || !location.hash || panel.open) return;
+  if (!board || !location.hash || panel.open || byId('space-view').inert) return;
   const [key, id, number] = location.hash.slice(1).split('/');
   const item = taskIndex.get(Number(id)),
     project = projectById(id);
@@ -1044,37 +1047,26 @@ function deepLink() {
       });
   }
 }
-async function load() {
-  if (reading || pending || panel.open || leaving) return;
-  reading = true;
-  byId('refresh').disabled = true;
-  try {
-    const res = await spaceFetch('/api/workspace', { cache: 'no-store', signal: AbortSignal.timeout(15000) });
-    if (res.status === 401) {
-      leave('expired');
-      return;
-    }
-    if (!res.ok) throw new Error();
-    const next = await res.json();
-    if (pending || panel.open || leaving) return;
-    const initial = !board;
-    board = next;
-    refreshed = Date.now();
-    warning('');
-    render();
-    if (initial) deepLink();
-  } catch {
-    if (!leaving) {
-      byId('connection').className = 'waiting';
-      setText('connection', '未同步', 'Offline');
-      warning(
-        t('未能刷新工作区，请检查连接后重试。', 'Unable to sync. Check your connection and refresh.'),
-      );
-    }
-  } finally {
-    reading = false;
-    if (!leaving) byId('refresh').disabled = false;
+function showPlans(next, first, changed) {
+  if (changed) {
+    projectFilter.value = statusFilter.value = search.value = '';
+    anchor = monday(today);
+    collapsed.clear();
+    expandedRanges.clear();
+    byId('scroll').scrollTo(0, 0);
+    clearTimeout(messageTimeout);
+    byId('toast').hidden = true;
+    form.onsubmit = null;
+    for (const id of ['fields', 'panel-actions', 'panel-title', 'validation', 'toast'])
+      byId(id).replaceChildren();
   }
+  board = next;
+  refreshed = Date.now();
+  render();
+  if (first) deepLink();
+}
+function load() {
+  return spaceNav.reload();
 }
 byId('close').onclick = () => {
   if (!pending) panel.close();
@@ -1092,11 +1084,13 @@ byId('new-task').onclick = () => openTask();
 byId('refresh').onclick = load;
 for (const b of byId('mode').children)
   b.onclick = () => {
+    if (mode === b.value) return;
     mode = b.value;
     draw();
   };
 for (const b of byId('zoom').children)
   b.onclick = () => {
+    if (scale === b.value) return;
     scale = b.value;
     draw();
   };
@@ -1121,5 +1115,4 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => {
   if (!document.hidden) load();
 }, 90000);
-render();
-load();
+spaceNav = mountSpace('/api/workspace', () => pending || panel.open, showPlans, warning);

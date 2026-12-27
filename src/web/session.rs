@@ -319,14 +319,33 @@ impl Auth {
 
 async fn guard(State(auth): State<Arc<Auth>>, mut req: Request, next: Next) -> Response {
     let callback = req.uri().path().starts_with("/auth/github/");
+    // Only these embedded, versioned files are independent of the viewer.
+    // HTML, board responses, redirects and errors must never be stored.
+    let static_asset = req.method() == Method::GET
+        && req.uri().query() == Some(concat!("v=", env!("CARGO_PKG_VERSION")))
+        && matches!(
+            req.uri().path(),
+            "/app.css"
+                | "/session.js"
+                | "/app.js"
+                | "/plans.css"
+                | "/plans.js"
+                | "/board.css"
+                | "/board.js"
+        );
     let mut response = if let Some(origin) = auth.origin(&req) {
         req.extensions_mut().insert(origin);
         next.run(req).await
     } else {
         (StatusCode::FORBIDDEN, "Unrecognized request origin").into_response()
     };
+    let cache = if static_asset && response.status() == StatusCode::OK {
+        "private, max-age=86400, immutable"
+    } else {
+        "no-store"
+    };
     let h = response.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(concat!(
@@ -369,8 +388,18 @@ async fn require_session(
             .lock()
             .await
             .lookup(&origin, origin.read(req.headers()), Instant::now());
-    if let Some((actor, _)) = remaining {
+    if let Some((actor, left)) = remaining {
         let mut binding = None;
+        if matches!(req.uri().path(), "/plans" | "/board") {
+            // A denied selector gets the board switcher only. Never substitute
+            // another board's data, even when project IDs happen to match.
+            let selected =
+                spaces::select(&actor, auth.org_ids(), req.uri(), req.headers(), false).ok();
+            req.extensions_mut().insert(PageAccess {
+                info: session_info(&actor, left, &auth),
+                selected,
+            });
+        }
         if matches!(req.uri().path(), "/api/board" | "/api/workspace") {
             let selected = match spaces::select(
                 &actor,
@@ -468,6 +497,19 @@ async fn logout(
     )
         .into_response()
 }
+#[derive(Clone)]
+pub(super) struct PageAccess {
+    pub info: serde_json::Value,
+    pub selected: Option<spaces::Choice>,
+}
+
+fn session_info(actor: &Actor, left: Delay, auth: &Auth) -> serde_json::Value {
+    serde_json::json!({
+        "username": actor.username, "github_id": actor.github_id,
+        "organizations": actor.organizations, "cli": actor.cli,
+        "expires_in": left.as_secs(), "spaces": spaces::available(actor, auth.org_ids())
+    })
+}
 async fn current(
     State(auth): State<Arc<Auth>>,
     Extension(origin): Extension<Origin>,
@@ -479,8 +521,7 @@ async fn current(
         .await
         .lookup(&origin, origin.read(&headers), Instant::now());
     if let Some((actor, left)) = info {
-        Json(serde_json::json!({"username":actor.username,"github_id":actor.github_id,"organizations":actor.organizations,
-            "cli":actor.cli,"expires_in":left.as_secs(),"spaces":spaces::available(&actor,auth.org_ids())})).into_response()
+        Json(session_info(&actor, left, &auth)).into_response()
     } else {
         error(StatusCode::UNAUTHORIZED, "sign_in_required")
     }

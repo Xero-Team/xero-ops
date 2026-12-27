@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, Uri};
 
 pub(super) const HEADER: &str = "x-xero-space";
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 pub(super) struct Choice {
     pub key: String,
     pub kind: &'static str,

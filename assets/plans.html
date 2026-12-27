@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="color-scheme" content="light" />
     <title>Xero Ops · 项目规划</title>
-    <link rel="stylesheet" href="/app.css" />
-    <script src="/session.js" defer></script>
-    <link rel="stylesheet" href="/plans.css" />
-    <script src="/plans.js" defer></script>
+    <link rel="stylesheet" href="/app.css?v={{version}}" />
+    <script src="/session.js?v={{version}}" defer></script>
+    <link rel="stylesheet" href="/plans.css?v={{version}}" />
+    <script src="/plans.js?v={{version}}" defer></script>
   </head>
   <body>
     <header>
@@ -49,49 +49,55 @@
     </header>
     <main class="wrap">
       <div id="space-strip" hidden></div>
-      <section class="heading">
-        <div>
-          <div class="kicker">OPERATIONS / 02</div>
-          <h1 id="title">项目规划</h1>
-          <p id="time" class="muted" aria-live="polite"></p>
-        </div>
-        <div class="actions">
-          <button type="button" id="history">变更记录</button>
-          <button type="button" class="btn" id="new-project">新建项目</button>
-          <button type="button" class="btn solid" id="new-task">＋ 新建计划</button>
-        </div>
-      </section>
-      <div id="warning" role="status" hidden></div>
-      <section id="overview" aria-label="Summary"></section>
-      <div id="filters">
-        <div class="segment" id="mode">
-          <button type="button" value="timeline" id="timeline">甘特图</button
-          ><button type="button" value="list" id="list">列表</button>
-        </div>
-        <select id="project"></select>
-        <select id="status"></select>
-        <input id="search" type="search" maxlength="144" placeholder="搜索计划" />
-        <button type="button" id="refresh" class="btn">刷新</button>
+      <div id="space-loader" role="status">
+        <span>正在载入看板…</span>
+        <noscript>请启用 JavaScript 后重新打开。</noscript>
       </div>
-      <section class="sheet">
-        <div id="period">
-          <div class="period-controls">
-            <button type="button" class="btn" id="today">今天</button>
-            <button type="button" id="prev" class="step">‹</button>
-            <strong id="range"></strong>
-            <button type="button" id="next" class="step">›</button>
+      <div id="space-view" hidden>
+        <section class="heading">
+          <div>
+            <div class="kicker">OPERATIONS / 02</div>
+            <h1 id="title">项目规划</h1>
+            <p id="time" class="muted" aria-live="polite"></p>
           </div>
-          <div class="segment" id="zoom">
-            <button type="button" value="14">两周</button><button type="button" value="42">六周</button>
-            <button type="button" value="120">四月</button><button type="button" value="365">一年</button
-            ><button type="button" value="all">全部</button>
+          <div class="actions">
+            <button type="button" id="history">变更记录</button>
+            <button type="button" class="btn" id="new-project">新建项目</button>
+            <button type="button" class="btn solid" id="new-task">＋ 新建计划</button>
           </div>
+        </section>
+        <div id="warning" role="status" hidden></div>
+        <section id="overview" aria-label="Summary"></section>
+        <div id="filters">
+          <div class="segment" id="mode">
+            <button type="button" value="timeline" id="timeline">甘特图</button
+            ><button type="button" value="list" id="list">列表</button>
+          </div>
+          <select id="project"></select>
+          <select id="status"></select>
+          <input id="search" type="search" maxlength="144" placeholder="搜索计划" />
+          <button type="button" id="refresh" class="btn">刷新</button>
         </div>
-        <div id="scroll" tabindex="0" role="region" aria-label="Schedule"><div id="chart"></div></div>
-        <div id="legend"></div>
-      </section>
-      <footer><span>Xero Ops / v0.3.0</span><span id="footer"></span></footer>
-      <div id="toast" role="status" hidden></div>
+        <section class="sheet">
+          <div id="period">
+            <div class="period-controls">
+              <button type="button" class="btn" id="today">今天</button>
+              <button type="button" id="prev" class="step">‹</button>
+              <strong id="range"></strong>
+              <button type="button" id="next" class="step">›</button>
+            </div>
+            <div class="segment" id="zoom">
+              <button type="button" value="14">两周</button><button type="button" value="42">六周</button>
+              <button type="button" value="120">四月</button><button type="button" value="365">一年</button
+              ><button type="button" value="all">全部</button>
+            </div>
+          </div>
+          <div id="scroll" tabindex="0" role="region" aria-label="Schedule"><div id="chart"></div></div>
+          <div id="legend"></div>
+        </section>
+        <footer><span>Xero Ops / v{{version}}</span><span id="footer"></span></footer>
+        <div id="toast" role="status" hidden></div>
+      </div>
     </main>
     <dialog id="panel" aria-labelledby="panel-title">
       <form id="editor" novalidate>
@@ -105,5 +111,6 @@
         <div id="panel-actions"></div>
       </form>
     </dialog>
+    <template id="initial-space"><!--initial--></template>
   </body>
 </html>
